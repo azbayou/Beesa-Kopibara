@@ -1,0 +1,378 @@
+{
+  "name": "Beesa · Telegram Division Notifier",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Beesa Telegram Division Notifier\nDipicu oleh FastAPI (`beesa-notify`) via `POST /webhook/beesa-notify` (`headerAuth`: `X-Webhook-Secret` / `GANTI-ID-WEBHOOK-SECRET`).\n- `elt_synced` juga diteruskan secara *best-effort* ke `POST http://fastapi:8000/api/v1/notifications/webhook` agar peringatan kualitas data sinkronisasi tampil di Beesa Control Center.\n- `order_paid` → **Sales** + **CS**\n- `stock_low` → **Ops** + **Sales**\n- `order_status_updated` → **CS**\n- `buyer_chat_message` → **CS**\n- `pending_submission` → **Finance**\n- `approval_updated` → **Finance**\n- `elt_synced` → **Executive** + **Sales** + **Finance** + **CS** (ringkasan sinkronisasi Medallion tanpa tautan Google Sheets)\nSeluruh input HTML-escaped; target ber-`chat_id` kosong disaring `IF Ada Target?`; `Telegram sendMessage` memakai `onError: continueErrorOutput` dan selalu membalas JSON `200`.",
+        "height": 260,
+        "width": 760
+      },
+      "id": "90000009-0009-4000-8000-000000000000",
+      "name": "Catatan Division Notifier",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        160,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "beesa-notify",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "90000009-0009-4000-8000-000000000001",
+      "name": "Webhook Notifikasi Divisi",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        160,
+        340
+      ],
+      "webhookId": "90000009-0009-4000-8000-000000000901",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GANTI-ID-WEBHOOK-SECRET",
+          "name": "Shared Webhook Secret (X-Webhook-Secret)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-event-elt-synced",
+              "leftValue": "={{ String($json.body?.event || '').trim() }}",
+              "rightValue": "elt_synced",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "90000009-0009-4000-8000-000000000008",
+      "name": "IF Event ELT Synced?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        270,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://fastapi:8000/api/v1/notifications/webhook",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event: 'elt_synced', dq_status: $('Webhook Notifikasi Divisi').first().json.body?.dq_status || '', run_id: $('Webhook Notifikasi Divisi').first().json.body?.run_id || 'manual', failed_count: Number($('Webhook Notifikasi Divisi').first().json.body?.failed_count || 0) }) }}",
+        "options": {
+          "timeout": 5000
+        }
+      },
+      "id": "90000009-0009-4000-8000-000000000009",
+      "name": "Catat ELT ke Beesa Dashboard",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        340,
+        180
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GANTI-ID-WEBHOOK-SECRET",
+          "name": "Shared Webhook Secret (X-Webhook-Secret)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $('Webhook Notifikasi Divisi').first().json.body || {};\nconst event = String(body.event || '').trim();\nconst esc = (v) => String(v ?? '')\n  .replace(/&/g, '&amp;')\n  .replace(/</g, '&lt;')\n  .replace(/>/g, '&gt;')\n  .replace(/\"/g, '&quot;');\nconst fmtRp = (v) => {\n  const n = Number(v);\n  if (!Number.isFinite(n)) return esc(v || '-');\n  return 'Rp' + Math.round(n).toLocaleString('id-ID');\n};\nconst readEnv = (k) => {\n  try {\n    const v = $env[k];\n    if (v !== undefined && v !== null) return String(v).trim();\n  } catch (_) {}\n  try {\n    if (typeof process !== 'undefined' && process.env && process.env[k] !== undefined) {\n      return String(process.env[k]).trim();\n    }\n  } catch (_) {}\n  return '';\n};\n\nconst CHAT_IDS = {\n  Ops: readEnv('TELEGRAM_CHAT_ID_OPS'),\n  Sales: readEnv('TELEGRAM_CHAT_ID_SALES'),\n  CS: readEnv('TELEGRAM_CHAT_ID_CS'),\n  Finance: readEnv('TELEGRAM_CHAT_ID_FINANCE'),\n  Executive: readEnv('TELEGRAM_CHAT_ID_EXECUTIVE'),\n};\n\nlet targets = [];\n\nif (event === 'order_paid') {\n  const totalTxt = body.total_formatted ? esc(body.total_formatted) : fmtRp(body.total_amount);\n  const waBadge = body.waha_notified ? 'Terkirim' : 'Belum/Skip';\n  const msg = [\n    '<b>[Kopibara] Order Baru Terbayar</b>',\n    `<b>Order:</b> <code>${esc(body.order_id || '-')}</code>`,\n    `<b>Cabang:</b> ${esc(body.kota || '-')} (<code>${esc(body.seller_id || '-')}</code>)`,\n    `<b>Pelanggan:</b> ${esc(body.buyer_name || '-')} (${esc(body.buyer_phone || '-')})`,\n    `<b>Metode:</b> ${esc(body.payment_method || '-')} · <b>Total:</b> ${totalTxt}`,\n    `<b>Item:</b> ${esc(body.summary || '-')}`,\n    `<b>Notif WA Pembeli:</b> ${waBadge}`,\n  ].join('\\n');\n  targets = ['Sales', 'CS'].map((division) => ({ division, htmlMessage: msg }));\n} else if (event === 'stock_low') {\n  const msg = [\n    '<b>[Kopibara Alert] Stok Produk Menipis</b>',\n    `<b>Cabang:</b> ${esc(body.seller_name || body.kota || '-')} (${esc(body.kota || '-')})`,\n    `<b>Produk:</b> ${esc(body.product_name || '-')} (<code>${esc(body.product_id || '-')}</code>)`,\n    `<b>Sisa Stok:</b> <b>${esc(body.stock ?? 0)}</b> unit`,\n    'Segera lakukan restock di Beesa Control Center → Pesanan &amp; Stok.',\n  ].join('\\n');\n  targets = ['Ops', 'Sales'].map((division) => ({ division, htmlMessage: msg }));\n} else if (event === 'order_status_updated') {\n  const waBadge = body.waha_notified ? 'Terkirim' : 'Belum/Skip';\n  const msg = [\n    '<b>[Kopibara CS] Status Pesanan Diperbarui</b>',\n    `<b>Order:</b> <code>${esc(body.order_id || '-')}</code>`,\n    `<b>Cabang:</b> ${esc(body.kota || '-')} · <b>Status Baru:</b> <b>${esc(body.order_status || '-')}</b>`,\n    `<b>Pelanggan:</b> ${esc(body.buyer_name || '-')}`,\n    `<b>Item:</b> ${esc(body.summary || '-')}`,\n    `<b>Notif WA Pembeli:</b> ${waBadge}`,\n  ].join('\\n');\n  targets = ['CS'].map((division) => ({ division, htmlMessage: msg }));\n} else if (event === 'buyer_chat_message') {\n  const prodLine = body.product_name ? `\\n<b>Produk:</b> ${esc(body.product_name)}` : '';\n  const msg = [\n    '<b>[Kopibara CS] Pesan Chat Pembeli Baru</b>',\n    `<b>Thread:</b> <code>${esc(body.thread_id || '-')}</code>`,\n    `<b>Cabang:</b> ${esc(body.seller_name || body.kota || '-')} (${esc(body.kota || '-')})`,\n    `<b>Pembeli:</b> ${esc(body.buyer_name || '-')}${prodLine}`,\n    `<b>Pesan:</b> ${esc(String(body.text || '').slice(0, 800))}`,\n  ].join('\\n');\n  targets = ['CS'].map((division) => ({ division, htmlMessage: msg }));\n} else if (event === 'pending_submission') {\n  const modeLabel = body.mode === 'csv' ? 'Upload CSV' : 'Input Manual';\n  const trxLine = body.trx_id ? `\\n<b>TRX ID:</b> <code>${esc(body.trx_id)}</code>` : '';\n  const batchLine = body.batch_id ? `\\n<b>Batch:</b> <code>${esc(body.batch_id)}</code>` : '';\n  const msg = [\n    `<b>[Beesa Finance] Antrean Approval Baru (${modeLabel})</b>`,\n    `<b>Jumlah Baris:</b> ${esc(body.count ?? 1)}`,\n    `<b>Cabang:</b> ${esc(body.kota || '-')} · <b>Kanal:</b> ${esc(body.kanal || '-')}`,\n    `<b>Ringkasan Produk:</b> ${esc(body.produk || '-')}${trxLine}${batchLine}`,\n    'Mohon tinjau di Beesa Control Center → Persetujuan Data.',\n  ].join('\\n');\n  targets = ['Finance'].map((division) => ({ division, htmlMessage: msg }));\n} else if (event === 'approval_updated') {\n  const modeLabel = body.mode === 'bulk' ? 'Bulk Approval' : 'Single Approval';\n  const refTxt = body.trx_id || (body.record_id ? `#${body.record_id}` : '-');\n  const msg = [\n    `<b>[Beesa Finance] Status Approval Diperbarui (${modeLabel})</b>`,\n    `<b>Status:</b> <b>${esc(body.approval_status || '-')}</b> · <b>Jumlah:</b> ${esc(body.updated_count ?? 1)}`,\n    `<b>Cabang:</b> ${esc(body.kota || 'ALL')} · <b>Ref/Batch:</b> <code>${esc(refTxt)}</code>`,\n    `<b>Oleh:</b> ${esc(body.approved_by || '-')}`,\n  ].join('\\n');\n  targets = ['Finance'].map((division) => ({ division, htmlMessage: msg }));\n} else if (event === 'elt_synced') {\n  const kpi = body.kpi || {};\n  const rc = body.row_counts || {};\n  const dqTxt = esc(body.dq_status || 'lolos');\n  const runTxt = esc(body.run_id || 'manual');\n  const topBranchTxt = kpi.top_branch\n    ? `${esc(kpi.top_branch.cabang)} (${fmtRp(kpi.top_branch.omzet)})`\n    : '-';\n  const salesCount = Number(rc.Sales ?? rc._sync_sales ?? 0);\n  const financeCount = Number(rc.Finance ?? rc._sync_finance ?? 0);\n  const csCount = Number(rc.CS ?? rc._sync_cs ?? 0);\n  const execCount = Number(rc.Executive ?? 0);\n\n  targets = [\n    {\n      division: 'Executive',\n      htmlMessage: [\n        '<b>[Beesa Eksekutif] Pipeline Medallion Tersinkron</b>',\n        `<b>Status DQ:</b> ${dqTxt} · <b>Run:</b> <code>${runTxt}</code>`,\n        `<b>Total Omzet Gold:</b> ${fmtRp(kpi.total_omzet ?? 0)} · <b>Unit:</b> ${esc(kpi.total_unit ?? 0)}`,\n        `<b>Cabang Teratas:</b> ${topBranchTxt}`,\n        `<b>Pending Finance:</b> ${esc(kpi.pending_finance ?? 0)} · <b>Order Web:</b> ${esc(kpi.total_shop_orders ?? 0)} · <b>Unread CS:</b> ${esc(kpi.unread_cs_threads ?? 0)}`,\n        `<b>Baris Tersinkron:</b> Eksekutif (${esc(execCount)}), Sales (${esc(salesCount)}), Finance (${esc(financeCount)}), CS (${esc(csCount)})`,\n      ].join('\\n'),\n    },\n    {\n      division: 'Sales',\n      htmlMessage: [\n        '<b>[Kopibara Sales] Data Omzet Harian Tersinkron</b>',\n        `<b>Status DQ:</b> ${dqTxt} · <b>Run:</b> <code>${runTxt}</code>`,\n        `<b>Total Omzet Gold:</b> ${fmtRp(kpi.total_omzet ?? 0)} · <b>Unit:</b> ${esc(kpi.total_unit ?? 0)}`,\n        `<b>Cabang Teratas:</b> ${topBranchTxt}`,\n        `<b>Baris Sales:</b> ${esc(salesCount)} baris`,\n      ].join('\\n'),\n    },\n    {\n      division: 'Finance',\n      htmlMessage: [\n        '<b>[Kopibara Finance] Data Transaksi &amp; Rekonsiliasi Tersinkron</b>',\n        `<b>Status DQ:</b> ${dqTxt} · <b>Run:</b> <code>${runTxt}</code>`,\n        `<b>Total Omzet Gold:</b> ${fmtRp(kpi.total_omzet ?? 0)} · <b>Antrean Pending:</b> ${esc(kpi.pending_finance ?? 0)}`,\n        `<b>Baris Finance:</b> ${esc(financeCount)} baris`,\n      ].join('\\n'),\n    },\n    {\n      division: 'CS',\n      htmlMessage: [\n        '<b>[Kopibara CS] Data Order &amp; Chat Storefront Tersinkron</b>',\n        `<b>Status DQ:</b> ${dqTxt} · <b>Run:</b> <code>${runTxt}</code>`,\n        `<b>Order Storefront:</b> ${esc(kpi.total_shop_orders ?? 0)} · <b>Chat Unread:</b> ${esc(kpi.unread_cs_threads ?? 0)}`,\n        `<b>Baris CS:</b> ${esc(csCount)} baris`,\n      ].join('\\n'),\n    },\n  ];\n} else {\n  return [{\n    json: {\n      event: event || 'unknown',\n      division: 'NONE',\n      chat_id: '',\n      html_message: '',\n      has_target: false,\n      skip_reason: 'unknown_event',\n    },\n  }];\n}\n\nreturn targets.map(({ division, htmlMessage }) => {\n  const chatId = String(CHAT_IDS[division] || '').trim();\n  return {\n    json: {\n      event,\n      division,\n      chat_id: chatId,\n      html_message: htmlMessage.slice(0, 4000),\n      has_target: Boolean(chatId),\n      skip_reason: chatId ? '' : 'empty_chat_id',\n    },\n  };\n});"
+      },
+      "id": "90000009-0009-4000-8000-000000000002",
+      "name": "Rute & Format Pesan Divisi",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-ada-target",
+              "leftValue": "={{ $json.has_target }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "90000009-0009-4000-8000-000000000003",
+      "name": "IF Ada Target?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        640,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.html_message }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "90000009-0009-4000-8000-000000000004",
+      "name": "Kirim Telegram Divisi",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        900,
+        220
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "GANTI-ID-TELEGRAM",
+          "name": "Telegram Bot API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "numberInputs": 3
+      },
+      "id": "90000009-0009-4000-8000-000000000005",
+      "name": "Gabung Hasil Kirim",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.1,
+      "position": [
+        1180,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const allItems = $input.all().map(i => i.json || {});\nconst routeItems = $('Rute & Format Pesan Divisi').all().map(i => i.json || {});\nconst event = routeItems[0]?.event || 'unknown';\n\nlet sentCount = 0;\nlet failedCount = 0;\nlet skippedCount = 0;\n\nfor (const item of allItems) {\n  if (item.has_target === false) {\n    skippedCount += 1;\n  } else if (item.error) {\n    failedCount += 1;\n  } else if (item.ok === true || item.result?.message_id !== undefined || item.message_id !== undefined) {\n    sentCount += 1;\n  } else {\n    failedCount += 1;\n  }\n}\n\nreturn [{\n  json: {\n    status: 'processed',\n    event,\n    sent_count: sentCount,\n    skipped_or_failed: skippedCount + failedCount,\n    skipped_count: skippedCount,\n    failed_count: failedCount,\n  }\n}];"
+      },
+      "id": "90000009-0009-4000-8000-000000000006",
+      "name": "Ringkas Pengiriman",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1420,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "90000009-0009-4000-8000-000000000007",
+      "name": "Balas Notif Divisi",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1660,
+        340
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook Notifikasi Divisi": {
+      "main": [
+        [
+          {
+            "node": "IF Event ELT Synced?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Event ELT Synced?": {
+      "main": [
+        [
+          {
+            "node": "Catat ELT ke Beesa Dashboard",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rute & Format Pesan Divisi",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Catat ELT ke Beesa Dashboard": {
+      "main": [
+        [
+          {
+            "node": "Rute & Format Pesan Divisi",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rute & Format Pesan Divisi",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rute & Format Pesan Divisi": {
+      "main": [
+        [
+          {
+            "node": "IF Ada Target?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Ada Target?": {
+      "main": [
+        [
+          {
+            "node": "Kirim Telegram Divisi",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gabung Hasil Kirim",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Kirim Telegram Divisi": {
+      "main": [
+        [
+          {
+            "node": "Gabung Hasil Kirim",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gabung Hasil Kirim",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Gabung Hasil Kirim": {
+      "main": [
+        [
+          {
+            "node": "Ringkas Pengiriman",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ringkas Pengiriman": {
+      "main": [
+        [
+          {
+            "node": "Balas Notif Divisi",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Jakarta",
+    "errorWorkflow": "GANTI-ID-WF-ERROR-HANDLER"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "beesa"
+    },
+    {
+      "name": "telegram"
+    },
+    {
+      "name": "notifications"
+    }
+  ]
+}

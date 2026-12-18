@@ -1,0 +1,214 @@
+{
+  "name": "Beesa · Global n8n Error Handler (Telegram Ops + Dashboard)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Global n8n Error Handler (Unhandled Execution -> Dashboard + Telegram Ops)\nDipanggil otomatis oleh `settings.errorWorkflow` saat terjadi kegagalan tak tertangani (timeout, crash antar-node, atau node tanpa error output).\n1. `Error Trigger` menangkap `workflow`, `execution`, `lastNodeExecuted`, & `error`.\n2. `Catat Error ke Beesa Dashboard` (`POST http://fastapi:8000/api/v1/notifications/webhook`, event `workflow_error`, `onError: continueErrorOutput`).\n3. `Kirim Alert Telegram Ops` mengirim detail workflow link, execution link, failed node, & pesan error HTML-escaped ke grup Ops.",
+        "height": 200,
+        "width": 700
+      },
+      "id": "e0000013-0013-4000-8000-000000000000",
+      "name": "Catatan Global Error Handler",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        140,
+        40
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "e0000013-0013-4000-8000-000000000001",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        160,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const payload = $input.first().json || {};\nconst wf = payload.workflow || {};\nconst exec = payload.execution || {};\nconst err = exec.error || payload.error || {};\nconst esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nconst workflowId = String(wf.id || 'unknown');\nconst workflowName = String(wf.name || 'Unnamed Workflow');\nconst executionId = String(exec.id || 'unknown');\nconst executionUrl = String(exec.url || '');\nconst workflowUrl = executionUrl.includes('/executions/') ? executionUrl.split('/executions/')[0] : '';\nconst lastNode = String(exec.lastNodeExecuted || 'unknown');\nconst errorName = String(err.name || 'WorkflowError');\nconst errorMessage = String(err.message || 'Unhandled n8n workflow execution error');\nconst errorDesc = String(err.description || '').trim();\nconst tsRaw = Number(err.timestamp);\nlet timeWib = '';\ntry {\n  const dt = Number.isFinite(tsRaw) && tsRaw > 0 ? new Date(tsRaw) : new Date();\n  timeWib = dt.toLocaleString('sv-SE', { timeZone: 'Asia/Jakarta' }) + ' WIB';\n} catch (_err) {\n  timeWib = new Date().toISOString();\n}\n\nconst lines = [\n  '<b>[Beesa Alert] Error Workflow n8n Tak Tertangani</b>',\n  `<b>Workflow:</b> ${esc(workflowName)} (<code>${esc(workflowId)}</code>)`,\n  workflowUrl ? `<b>Workflow Link:</b> ${esc(workflowUrl)}` : null,\n  `<b>Node Gagal:</b> <code>${esc(lastNode)}</code>`,\n  `<b>Error:</b> ${esc(errorName)} — ${esc(errorMessage.slice(0, 800))}`,\n  errorDesc ? `<b>Detail:</b> ${esc(errorDesc.slice(0, 400))}` : null,\n  `<b>Execution ID:</b> <code>${esc(executionId)}</code>`,\n  executionUrl ? `<b>Execution Link:</b> ${esc(executionUrl)}` : null,\n  `<b>Waktu:</b> ${esc(timeWib)}`\n].filter(Boolean);\n\nlet chatId = '';\nlet skipReason = '';\ntry {\n  chatId = String($env.TELEGRAM_CHAT_ID_OPS || $env.TELEGRAM_ALERT_CHAT_ID || '').trim();\n  if (!chatId) {\n    skipReason = 'TELEGRAM_CHAT_ID_OPS / TELEGRAM_ALERT_CHAT_ID kosong.';\n  }\n} catch (envErr) {\n  try {\n    if (typeof process !== 'undefined' && process.env) {\n      chatId = String(process.env.TELEGRAM_CHAT_ID_OPS || process.env.TELEGRAM_ALERT_CHAT_ID || '').trim();\n    }\n  } catch (_procErr) {}\n  if (!chatId) {\n    skipReason = `Variabel lingkungan chat_id Ops tidak tersedia (${envErr instanceof Error ? envErr.message : String(envErr)}).`;\n  }\n}\n\nreturn [{\n  json: {\n    workflow_id: workflowId,\n    workflow_name: workflowName,\n    execution_id: executionId,\n    execution_url: executionUrl,\n    workflow_url: workflowUrl,\n    last_node: lastNode,\n    error_name: errorName,\n    error_message: errorMessage.slice(0, 500),\n    title: `Error Workflow: ${workflowName}`.slice(0, 160),\n    message: `Node ${lastNode}: ${errorMessage}`.slice(0, 320),\n    chat_id: chatId,\n    has_chat_id: Boolean(chatId),\n    skip_reason: skipReason,\n    pesan_html: lines.join('\\n').slice(0, 4000)\n  }\n}];"
+      },
+      "id": "e0000013-0013-4000-8000-000000000002",
+      "name": "Format Error Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://fastapi:8000/api/v1/notifications/webhook",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event: 'workflow_error', title: $('Format Error Alert').first().json.title, message: $('Format Error Alert').first().json.message, workflow_id: $('Format Error Alert').first().json.workflow_id, workflow_name: $('Format Error Alert').first().json.workflow_name, execution_id: $('Format Error Alert').first().json.execution_id, execution_url: $('Format Error Alert').first().json.execution_url, last_node: $('Format Error Alert').first().json.last_node, error_name: $('Format Error Alert').first().json.error_name, error_message: $('Format Error Alert').first().json.error_message }) }}",
+        "options": {
+          "timeout": 5000
+        }
+      },
+      "id": "e0000013-0013-4000-8000-000000000003",
+      "name": "Catat Error ke Beesa Dashboard",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        640,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GANTI-ID-WEBHOOK-SECRET",
+          "name": "Shared Webhook Secret (X-Webhook-Secret)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-err-chat-id",
+              "leftValue": "={{ $('Format Error Alert').first().json.has_chat_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e0000013-0013-4000-8000-000000000004",
+      "name": "Chat ID Tersedia?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $('Format Error Alert').first().json.chat_id }}",
+        "text": "={{ $('Format Error Alert').first().json.pesan_html }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "e0000013-0013-4000-8000-000000000005",
+      "name": "Kirim Alert Telegram Ops",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1120,
+        220
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "GANTI-ID-TELEGRAM",
+          "name": "Telegram Bot API"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Format Error Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Error Alert": {
+      "main": [
+        [
+          {
+            "node": "Catat Error ke Beesa Dashboard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Catat Error ke Beesa Dashboard": {
+      "main": [
+        [
+          {
+            "node": "Chat ID Tersedia?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Chat ID Tersedia?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chat ID Tersedia?": {
+      "main": [
+        [
+          {
+            "node": "Kirim Alert Telegram Ops",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Jakarta"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "beesa"
+    },
+    {
+      "name": "alert"
+    },
+    {
+      "name": "error-handler"
+    }
+  ]
+}

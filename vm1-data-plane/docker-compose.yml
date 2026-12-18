@@ -1,0 +1,182 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-airflow-common: &airflow-common
+  build:
+    context: ./airflow
+    dockerfile: Dockerfile
+  image: vm1-airflow:2.9.3
+  logging: *default-logging
+  environment: &airflow-common-env
+    TZ: ${TZ:-Asia/Jakarta}
+    PYTHONDONTWRITEBYTECODE: "1"
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__DEFAULT_TIMEZONE: Asia/Jakarta
+    AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: ${AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION:-True}
+    AIRFLOW__CORE__PARALLELISM: "4"
+    AIRFLOW__SCHEDULER__PARSING_PROCESSES: "1"
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "True"
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW__CORE__FERNET_KEY:?AIRFLOW__CORE__FERNET_KEY must be set}
+    AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW__WEBSERVER__SECRET_KEY:?AIRFLOW__WEBSERVER__SECRET_KEY must be set}
+    AIRFLOW__WEBSERVER__ENABLE_PROXY_FIX: "True"
+    AIRFLOW__WEBSERVER__PROXY_FIX_X_FOR: "1"
+    AIRFLOW__WEBSERVER__PROXY_FIX_X_PROTO: "1"
+    AIRFLOW__WEBSERVER__PROXY_FIX_X_HOST: "1"
+    AIRFLOW__WEBSERVER__BASE_URL: https://airflow.${DOMAIN:-localhost}
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${AIRFLOW_DB_USER:-role_airflow}:${AIRFLOW_DB_PASSWORD:?AIRFLOW_DB_PASSWORD must be set}@postgres:5432/airflow_meta
+    AIRFLOW__API__AUTH_BACKENDS: airflow.api.auth.backend.basic_auth,airflow.api.auth.backend.session
+    MEDALLION_DUCKDB_PATH: /opt/airflow/data/medallion.duckdb
+    DWH_POSTGRES_CONN_ID: dwh_mart_postgres
+    DWH_DB_NAME: ${DWH_DB_NAME:-produck}
+    AIRFLOW_CONN_DWH_MART_POSTGRES: postgresql://${AIRFLOW_DB_USER:-role_airflow}:${VM2_DWH_DB_PASSWORD:?VM2_DWH_DB_PASSWORD must be set}@${VM2_TAILSCALE_IP:-host.docker.internal}:${VM2_POSTGRES_PORT:-5432}/${DWH_DB_NAME:-produck}?connect_timeout=10
+    AIRFLOW_CONN_DWH_MART: postgresql://${AIRFLOW_DB_USER:-role_airflow}:${VM2_DWH_DB_PASSWORD:?VM2_DWH_DB_PASSWORD must be set}@${VM2_TAILSCALE_IP:-host.docker.internal}:${VM2_POSTGRES_PORT:-5432}/${DWH_DB_NAME:-produck}?connect_timeout=10
+    N8N_DQ_ALERT_URL: ${N8N_DQ_ALERT_URL:-}
+    N8N_WEBHOOK_SECRET: ${N8N_WEBHOOK_SECRET:-}
+  volumes:
+    - ./airflow/dags:/opt/airflow/dags:ro
+    - ./airflow/sql:/opt/airflow/sql:ro
+    - airflow_logs:/opt/airflow/logs
+    - medallion_data:/opt/airflow/data
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  user: "${AIRFLOW_UID:-50000}:0"
+  networks:
+    - data-plane-net
+
+services:
+  postgres:
+    image: postgres:15.20-alpine
+    container_name: vm1-postgres
+    restart: unless-stopped
+    mem_limit: 384m
+    shm_size: 128m
+    logging: *default-logging
+    command:
+      - postgres
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - max_connections=30
+    environment:
+      TZ: ${TZ:-Asia/Jakarta}
+      PGTZ: ${TZ:-Asia/Jakarta}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+      AIRFLOW_DB_PASSWORD: ${AIRFLOW_DB_PASSWORD:?AIRFLOW_DB_PASSWORD must be set}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-postgres}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - data-plane-net
+
+  airflow-init:
+    <<: *airflow-common
+    container_name: vm1-airflow-init
+    restart: "no"
+    mem_limit: 1024m
+    environment:
+      <<: *airflow-common-env
+      AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_WWW_USER_USERNAME:-admin}
+      AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_WWW_USER_PASSWORD:?AIRFLOW_WWW_USER_PASSWORD must be set}
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        set -e
+        airflow db migrate
+        airflow pools set duckdb_write_pool 1 "Serialize DuckDB single-writer access"
+        airflow users list | awk -F'|' 'NR>2 {gsub(/^[ \t]+|[ \t]+$$/, "", $$2); print $$2}' | grep -Fxq "$$AIRFLOW_WWW_USER_USERNAME" || \
+        airflow users create \
+          --username "$$AIRFLOW_WWW_USER_USERNAME" \
+          --password "$$AIRFLOW_WWW_USER_PASSWORD" \
+          --firstname Admin \
+          --lastname User \
+          --role Admin \
+          --email admin@example.com
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  airflow-webserver:
+    <<: *airflow-common
+    container_name: vm1-airflow-webserver
+    restart: unless-stopped
+    mem_limit: 1024m
+    command: ["webserver", "--workers", "2"]
+    ports:
+      - "${TAILSCALE_IP:-127.0.0.1}:${AIRFLOW_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail http://localhost:8080/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: vm1-airflow-scheduler
+    restart: unless-stopped
+    mem_limit: 1024m
+    command: ["scheduler"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail http://localhost:8974/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+
+  uptime-kuma:
+    image: louislam/uptime-kuma:1.23.17
+    container_name: vm1-uptime-kuma
+    restart: unless-stopped
+    mem_limit: 256m
+    logging: *default-logging
+    environment:
+      TZ: ${TZ:-Asia/Jakarta}
+    ports:
+      - "${TAILSCALE_IP:-127.0.0.1}:${UPTIME_KUMA_PORT:-3001}:3001"
+    volumes:
+      - uptime_kuma_data:/app/data
+    healthcheck:
+      test: ["CMD", "extra/healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - data-plane-net
+
+volumes:
+  postgres_data:
+  airflow_logs:
+  medallion_data:
+  uptime_kuma_data:
+
+networks:
+  data-plane-net:
+    driver: bridge

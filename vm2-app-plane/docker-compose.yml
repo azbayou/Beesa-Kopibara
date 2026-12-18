@@ -1,0 +1,243 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres-data:
+    build:
+      context: ./postgres
+      dockerfile: Dockerfile
+    image: vm2-postgres-pgvector:15.20-alpine
+    container_name: vm2-postgres-data
+    restart: unless-stopped
+    mem_limit: 512m
+    shm_size: 128m
+    logging: *default-logging
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - max_connections=40
+    environment:
+      TZ: ${TZ:-Asia/Jakarta}
+      PGTZ: ${TZ:-Asia/Jakarta}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+      AIRFLOW_DB_PASSWORD: ${AIRFLOW_DB_PASSWORD:?AIRFLOW_DB_PASSWORD must be set}
+      FASTAPI_DB_PASSWORD: ${FASTAPI_DB_PASSWORD:?FASTAPI_DB_PASSWORD must be set}
+      READONLY_MART_DB_PASSWORD: ${READONLY_MART_DB_PASSWORD:?READONLY_MART_DB_PASSWORD must be set}
+    ports:
+      - "${VM2_TAILSCALE_IP:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-postgres}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - app_net
+
+  caddy:
+    build:
+      context: .
+      dockerfile: caddy/Dockerfile
+      args:
+        VITE_API_BASE_URL: /api
+    image: vm2-caddy:2.11.9
+    container_name: vm2-caddy
+    restart: unless-stopped
+    mem_limit: 128m
+    logging: *default-logging
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+      SHOP_DOMAIN: ${SHOP_DOMAIN:-kopibaraa.duckdns.org}
+      ACME_EMAIL: ${ACME_EMAIL:-admin@example.com}
+      OPS_BASIC_AUTH_USER: ${OPS_BASIC_AUTH_USER:-opsadmin}
+      OPS_BASIC_AUTH_HASH: ${OPS_BASIC_AUTH_HASH}
+      API_KEY: ${API_KEY:-}
+      VM1_TAILSCALE_IP: ${VM1_TAILSCALE_IP:-127.0.0.1}
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2019/config/ > /dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      fastapi:
+        condition: service_started
+      n8n:
+        condition: service_started
+    networks:
+      - app_net
+
+  fastapi:
+    build:
+      context: ./backend-fastapi
+      dockerfile: Dockerfile
+    container_name: vm2-fastapi
+    restart: unless-stopped
+    mem_limit: 512m
+    logging: *default-logging
+    expose:
+      - "8000"
+    environment:
+      DOMAIN: ${DOMAIN:-}
+      DATABASE_URL: ${DATABASE_URL}
+      AIRFLOW_API_URL: ${AIRFLOW_API_URL}
+      AIRFLOW_USERNAME: ${AIRFLOW_USERNAME:-admin}
+      AIRFLOW_PASSWORD: ${AIRFLOW_PASSWORD:-airflow}
+      AIRFLOW_ADHOC_DAG_ID: ${AIRFLOW_ADHOC_DAG_ID:-dag_ad_hoc_csv_ingest}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://app.${DOMAIN:-beesa.duckdns.org},https://${DOMAIN:-beesa.duckdns.org},https://${SHOP_DOMAIN:-kopibaraa.duckdns.org},https://shop.${SHOP_DOMAIN:-kopibaraa.duckdns.org}}
+      FRESHNESS_MAX_AGE_HOURS: ${FRESHNESS_MAX_AGE_HOURS:-24}
+      API_KEY: ${API_KEY:-}
+      ENABLE_DOCS: ${ENABLE_DOCS:-false}
+      MAX_CSV_UPLOAD_MB: ${MAX_CSV_UPLOAD_MB:-10}
+      WAHA_API_URL: ${WAHA_API_URL:-http://waha:3000}
+      WAHA_API_KEY: ${WAHA_API_KEY:-}
+      WAHA_SESSION: ${WAHA_SESSION:-default}
+      N8N_BASE_URL: ${N8N_BASE_URL:-http://n8n:5678}
+      N8N_SHOP_WAHA_WEBHOOK_URL: ${N8N_SHOP_WAHA_WEBHOOK_URL:-http://n8n:5678/webhook/shop-waha-notify}
+      N8N_KAFI_WEBHOOK_URL: ${N8N_KAFI_WEBHOOK_URL:-http://n8n:5678/webhook/kafi-chat}
+      N8N_MOCK_LOGISTIC_WEBHOOK_URL: ${N8N_MOCK_LOGISTIC_WEBHOOK_URL:-http://n8n:5678/webhook/mock-logistic}
+      N8N_DIVISION_NOTIFY_WEBHOOK_URL: ${N8N_DIVISION_NOTIFY_WEBHOOK_URL:-http://n8n:5678/webhook/beesa-notify}
+      N8N_WEBHOOK_SECRET: ${N8N_WEBHOOK_SECRET:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_SHOP_MODEL: ${OPENAI_SHOP_MODEL:-gpt-6-luna}
+      GOOGLE_AUTH_ENABLED: ${GOOGLE_AUTH_ENABLED:-false}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-}
+      AUTH_SESSION_SECRET: ${AUTH_SESSION_SECRET:-}
+      AUTH_SESSION_TTL_HOURS: ${AUTH_SESSION_TTL_HOURS:-24}
+      AUTH_BOOTSTRAP_EXECUTIVE_EMAILS: ${AUTH_BOOTSTRAP_EXECUTIVE_EMAILS:-}
+      TZ: ${TZ:-Asia/Jakarta}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    depends_on:
+      postgres-data:
+        condition: service_healthy
+      waha:
+        condition: service_started
+    networks:
+      - app_net
+
+  n8n:
+    image: n8nio/n8n:2.50.10
+    container_name: vm2-n8n
+    restart: unless-stopped
+    mem_limit: 1024m
+    logging: *default-logging
+    expose:
+      - "5678"
+    environment:
+      EXECUTIONS_MODE: regular
+      N8N_LISTEN_ADDRESS: "0.0.0.0"
+      N8N_HOST: n8n.${DOMAIN:-localhost}
+      N8N_PORT: "5678"
+      N8N_PROTOCOL: https
+      N8N_PROXY_HOPS: "1"
+      N8N_EDITOR_BASE_URL: https://n8n.${DOMAIN:-localhost}
+      N8N_SECURE_COOKIE: "true"
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      WEBHOOK_URL: https://n8n.${DOMAIN:-localhost}/
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "168"
+      NODE_OPTIONS: "--max-old-space-size=640"
+      GENERIC_TIMEZONE: ${TZ:-Asia/Jakarta}
+      TZ: ${TZ:-Asia/Jakarta}
+      GDRIVE_RAG_ROOT_FOLDER_ID: ${GDRIVE_RAG_ROOT_FOLDER_ID:-}
+      TELEGRAM_ALERT_CHAT_ID: ${TELEGRAM_ALERT_CHAT_ID:-}
+      TELEGRAM_CHAT_ID_OPS: ${TELEGRAM_CHAT_ID_OPS:-}
+      TELEGRAM_CHAT_ID_SALES: ${TELEGRAM_CHAT_ID_SALES:-}
+      TELEGRAM_CHAT_ID_CS: ${TELEGRAM_CHAT_ID_CS:-}
+      TELEGRAM_CHAT_ID_FINANCE: ${TELEGRAM_CHAT_ID_FINANCE:-}
+      TELEGRAM_CHAT_ID_EXECUTIVE: ${TELEGRAM_CHAT_ID_EXECUTIVE:-}
+      TELEGRAM_ALLOWED_CHAT_IDS: ${TELEGRAM_ALLOWED_CHAT_IDS:-}
+      TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-}
+      WAHA_API_URL: ${WAHA_API_URL:-http://waha:3000}
+      WAHA_API_KEY: ${WAHA_API_KEY:-}
+      WAHA_SESSION: ${WAHA_SESSION:-default}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n/workflows:/home/node/.n8n/workflows:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5678/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    depends_on:
+      postgres-data:
+        condition: service_healthy
+      fastapi:
+        condition: service_started
+    networks:
+      - app_net
+
+  waha:
+    image: devlikeapro/waha:latest
+    container_name: vm2-waha
+    restart: unless-stopped
+    mem_limit: 512m
+    logging: *default-logging
+    ports:
+      - "127.0.0.1:${WAHA_HOST_PORT:-3000}:3000"
+    environment:
+      TZ: ${TZ:-Asia/Jakarta}
+      WHATSAPP_DEFAULT_ENGINE: NOWEB
+      WHATSAPP_START_SESSION: ${WAHA_SESSION:-default}
+      WAHA_API_KEY: ${WAHA_API_KEY:-}
+      WAHA_DASHBOARD_ENABLED: "true"
+      WAHA_DASHBOARD_USERNAME: ${WAHA_DASHBOARD_USERNAME:-beesa}
+      WAHA_DASHBOARD_PASSWORD: ${WAHA_DASHBOARD_PASSWORD:-}
+      WHATSAPP_SWAGGER_ENABLED: "false"
+    volumes:
+      - waha_sessions:/app/.sessions
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/ping > /dev/null || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    networks:
+      - app_net
+
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:
+  n8n_data:
+  waha_sessions:
+
+networks:
+  app_net:
+    driver: bridge

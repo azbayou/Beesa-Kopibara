@@ -1,0 +1,297 @@
+{
+  "name": "Beesa · RAG Search (Sub-Workflow)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## RAG Search Sub-Workflow (`produck` / `rag.document_chunks`)\nDipanggil oleh `toolWorkflow` (`Cari Dokumen Perusahaan`) di `wf_tanya_data.json`.\n- **Inputs (Define Below):** `query` (string, `$fromAI`), `user_role` (string, workflow-filled dari `Putuskan Gate`), `branch_id` (string, workflow-filled).\n- **Keamanan RBAC:** `user_role` selain `executive | supervisor | operator | regional` jatuh *fail-closed* ke `umum_only`. Filter `$2 = ANY(allowed_roles)` dijalankan di SQL.\n- **Returns:** `{ found, user_role, match_count, matches, note }`.",
+        "height": 200,
+        "width": 700
+      },
+      "id": "a0000010-0010-4000-8000-000000000000",
+      "name": "Catatan RAG Search",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        140,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "query",
+              "type": "string"
+            },
+            {
+              "name": "user_role",
+              "type": "string"
+            },
+            {
+              "name": "branch_id",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "a0000010-0010-4000-8000-000000000001",
+      "name": "Trigger Sub-Workflow RAG",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        160,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ALLOWED = new Set(['executive', 'supervisor', 'operator', 'regional']);\nconst input = $input.first().json || {};\nconst query = String(input.query || '').trim();\nconst rawRole = String(input.user_role || '').trim().toLowerCase();\nconst user_role = ALLOWED.has(rawRole) ? rawRole : 'umum_only';\nconst branch_id = String(input.branch_id || '').trim() || 'ALL';\nreturn [{\n  json: {\n    query,\n    user_role,\n    branch_id,\n    valid: query.length >= 2\n  }\n}];"
+      },
+      "id": "a0000010-0010-4000-8000-000000000002",
+      "name": "Validasi & Kunci Role",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-query-valid",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a0000010-0010-4000-8000-000000000003",
+      "name": "IF Query Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        640,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Validasi & Kunci Role').first().json;\nreturn [{\n  json: {\n    found: false,\n    user_role: ctx.user_role,\n    match_count: 0,\n    matches: [],\n    note: 'Kata kunci pencarian terlalu singkat (minimal 2 karakter). Tidak ada dokumen yang diambil.'\n  }\n}];"
+      },
+      "id": "a0000010-0010-4000-8000-000000000004",
+      "name": "Return Kosong",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/embeddings",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'text-embedding-3-small', input: $('Validasi & Kunci Role').first().json.query.slice(0, 8000) }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "a0000010-0010-4000-8000-000000000005",
+      "name": "Embed Query (OpenAI)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        900,
+        240
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "openAiApi": {
+          "id": "GANTI-ID-OPENAI",
+          "name": "OpenAI API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  doc_title,\n  folder_scope,\n  chunk_index,\n  drive_url,\n  content,\n  ROUND((1 - (embedding <=> $1::vector))::numeric, 4)::float8 AS similarity\nFROM rag.document_chunks\nWHERE $2 = ANY(allowed_roles)\n  AND (1 - (embedding <=> $1::vector)) >= 0.25\nORDER BY embedding <=> $1::vector ASC\nLIMIT 5;",
+        "options": {
+          "queryReplacement": "={{ [ '[' + (($json.data && $json.data[0] && Array.isArray($json.data[0].embedding)) ? $json.data[0].embedding : []).join(',') + ']', $('Validasi & Kunci Role').first().json.user_role ] }}"
+        }
+      },
+      "id": "a0000010-0010-4000-8000-000000000006",
+      "name": "Cari Chunk pgvector",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1160,
+        200
+      ],
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "postgres": {
+          "id": "GANTI-ID-PG-RW",
+          "name": "VM2 Postgres produck (RW - App/Audit)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Validasi & Kunci Role').first().json;\nconst rows = $input.all().map(i => i.json).filter(j => j && typeof j.content === 'string' && j.content.trim());\nconst matches = rows.map(r => ({\n  doc_title: String(r.doc_title || ''),\n  folder_scope: String(r.folder_scope || ''),\n  chunk_index: Number(r.chunk_index ?? 0),\n  similarity: Number(r.similarity ?? 0),\n  content: String(r.content || '')\n}));\nreturn [{\n  json: {\n    found: matches.length > 0,\n    user_role: ctx.user_role,\n    match_count: matches.length,\n    matches,\n    note: matches.length > 0\n      ? `Ditemukan ${matches.length} kutipan dokumen internal untuk peran '${ctx.user_role}'. Cantumkan nama dokumen pada bagian Sumber.`\n      : `Tidak ada informasi relevan pada dokumen yang diizinkan untuk peran '${ctx.user_role}'. Jangan mengarang aturan atau menebak isi dokumen peran lain.`\n  }\n}];"
+      },
+      "id": "a0000010-0010-4000-8000-000000000007",
+      "name": "Format Hasil RAG",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1420,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Validasi & Kunci Role').first().json;\nreturn [{\n  json: {\n    found: false,\n    user_role: ctx.user_role,\n    match_count: 0,\n    matches: [],\n    note: `Pencarian dokumen internal sementara tidak tersedia untuk peran '${ctx.user_role}'. Jawab jujur bahwa pencarian dokumen SOP sedang tidak dapat diakses.`\n  }\n}];"
+      },
+      "id": "a0000010-0010-4000-8000-000000000008",
+      "name": "Return Error Aman",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1420,
+        360
+      ]
+    }
+  ],
+  "connections": {
+    "Trigger Sub-Workflow RAG": {
+      "main": [
+        [
+          {
+            "node": "Validasi & Kunci Role",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validasi & Kunci Role": {
+      "main": [
+        [
+          {
+            "node": "IF Query Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Query Valid?": {
+      "main": [
+        [
+          {
+            "node": "Embed Query (OpenAI)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Kosong",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embed Query (OpenAI)": {
+      "main": [
+        [
+          {
+            "node": "Cari Chunk pgvector",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Error Aman",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cari Chunk pgvector": {
+      "main": [
+        [
+          {
+            "node": "Format Hasil RAG",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Error Aman",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Jakarta",
+    "errorWorkflow": "GANTI-ID-WF-ERROR-HANDLER"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "beesa"
+    },
+    {
+      "name": "rag"
+    },
+    {
+      "name": "subworkflow"
+    },
+    {
+      "name": "tool"
+    }
+  ]
+}

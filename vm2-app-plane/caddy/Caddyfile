@@ -1,0 +1,110 @@
+{
+	email {$ACME_EMAIL}
+}
+
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		X-Frame-Options SAMEORIGIN
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+}
+
+(kopibara_storefront) {
+	import security_headers
+	encode gzip zstd
+
+	handle /api/v1/shop/* {
+		reverse_proxy fastapi:8000
+	}
+
+	handle {
+		root * /srv/frontend
+		header /assets/* Cache-Control "public, max-age=31536000, immutable"
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+# Public E-Commerce Storefront — Kopibara Roastery & Alat Seduh (Pure Buyer Storefront, NO Basic Auth)
+{$SHOP_DOMAIN}, shop.{$SHOP_DOMAIN} {
+	import kopibara_storefront
+}
+
+# Redirect root Beesa domain to Control Center
+{$DOMAIN} {
+	import security_headers
+	redir https://app.{$DOMAIN}{uri} 308
+}
+
+# Beesa Omnichannel Control Center (React/Vite static SPA served directly by Caddy + Google OAuth2 session cookie)
+app.{$DOMAIN} {
+	import security_headers
+	encode gzip zstd
+
+	handle /api/* {
+		reverse_proxy fastapi:8000 {
+			header_up -X-API-Key
+		}
+	}
+
+	handle /health/pipeline {
+		reverse_proxy fastapi:8000 {
+			header_up -X-API-Key
+		}
+	}
+
+	handle {
+		root * /srv/frontend
+		header /assets/* Cache-Control "public, max-age=31536000, immutable"
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+# Unified FastAPI Backend (Ingest, Approval, Ops Dashboard, public /health/pipeline)
+api.{$DOMAIN} {
+	import security_headers
+	encode gzip zstd
+
+	handle /health/pipeline {
+		reverse_proxy fastapi:8000
+	}
+
+	handle {
+		basic_auth {
+			{$OPS_BASIC_AUTH_USER} {$OPS_BASIC_AUTH_HASH}
+		}
+		reverse_proxy fastapi:8000
+	}
+}
+
+# n8n Automation, Webhooks, & MCP Server (flush_interval -1 for SSE/Streamable HTTP)
+n8n.{$DOMAIN} {
+	import security_headers
+	reverse_proxy n8n:5678 {
+		flush_interval -1
+	}
+}
+
+# Uptime Kuma Monitoring Dashboard (hosted on VM 1 Azure via Tailscale)
+status.{$DOMAIN} {
+	import security_headers
+	reverse_proxy {$VM1_TAILSCALE_IP}:3001
+}
+
+# Apache Airflow Web UI (hosted on VM 1 Azure via Tailscale, protected by Basic Auth)
+airflow.{$DOMAIN} {
+	import security_headers
+
+	basic_auth {
+		{$OPS_BASIC_AUTH_USER} {$OPS_BASIC_AUTH_HASH}
+	}
+
+	reverse_proxy {$VM1_TAILSCALE_IP}:8080 {
+		# Strip Caddy Basic Auth header so Airflow UI & /api/v1 XHR use Airflow's own session auth cleanly
+		header_up -Authorization
+	}
+}

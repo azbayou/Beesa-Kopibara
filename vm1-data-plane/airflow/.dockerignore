@@ -1,0 +1,21 @@
+# Airflow Docker build context exclusions (dags & sql are bind-mounted at runtime)
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+.env
+.env.*
+!.env.example
+*.pem
+**/*.pem
+*.key
+**/*.key
+.git/
+.DS_Store
+dags/
+sql/
+logs/
+data/
+*.duckdb*
+tests/

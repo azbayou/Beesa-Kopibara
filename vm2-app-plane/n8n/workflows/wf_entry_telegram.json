@@ -1,0 +1,786 @@
+{
+  "name": "Beesa · Entry Telegram (Teks & Suara)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Beesa Entry Telegram (Teks & Voice Note)\nTelegram Trigger membutuhkan URL HTTPS publik (via Caddy `n8n.<DOMAIN>`).\n- **Guard Allowlist & Grup**: hanya chat ID di `$env.TELEGRAM_ALLOWED_CHAT_IDS` (fallback 5 var `TELEGRAM_CHAT_ID_*`) yang diproses; chat tidak berwenang di-drop diam-diam.\n- Di `group`/`supergroup`, hanya pesan teks/caption voice berawalan `/tanya` atau menyebut `@<TELEGRAM_BOT_USERNAME>` yang diproses (prefix dibersihkan sebelum ke Agent).\n- **Memori Per Chat**: kedua cabang meneruskan `session_id = 'telegram:' + chat_id` sehingga teks & voice note di chat yang sama berbagi memori 8 pasang (16 pesan) di Postgres Chat Memory.\n- **Cabang Teks**: `POST /webhook/tanya-data` (`kanal: 'telegram'`) → balas HTML + grafik QuickChart.\n- **Cabang Suara**: unduh voice → `POST /webhook/tanya-suara` → balas teks + grafik QuickChart + audio.",
+        "height": 225,
+        "width": 740
+      },
+      "id": "40000004-0004-4000-8000-000000000000",
+      "name": "Catatan Telegram",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        160,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "updates": [
+          "message"
+        ],
+        "additionalFields": {}
+      },
+      "id": "40000004-0004-4000-8000-000000000001",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.5,
+      "position": [
+        160,
+        340
+      ],
+      "webhookId": "40000004-0004-4000-8000-000000000401",
+      "credentials": {
+        "telegramApi": {
+          "id": "GANTI-ID-TELEGRAM",
+          "name": "Telegram Bot API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const msg = $input.first().json.message || {};\nif (msg.from && msg.from.is_bot) {\n  return [{ json: { allowed: false, reason: 'bot_sender', chat_id: '', chat_type: '', teks: '', voice_file_id: '', user_role: 'umum_only', branch_id: 'ALL' } }];\n}\n\nconst readEnv = (k) => {\n  try {\n    const v = $env[k];\n    if (v !== undefined && v !== null) return String(v).trim();\n  } catch (_) {}\n  try {\n    if (typeof process !== 'undefined' && process.env && process.env[k] !== undefined) {\n      return String(process.env[k]).trim();\n    }\n  } catch (_) {}\n  return '';\n};\n\nconst chatId = String(msg.chat?.id ?? '').trim();\nconst chatType = String(msg.chat?.type || 'private').trim();\nconst execChatId = readEnv('TELEGRAM_CHAT_ID_EXECUTIVE');\nconst divisionChatIds = new Set([\n  readEnv('TELEGRAM_CHAT_ID_OPS'),\n  readEnv('TELEGRAM_CHAT_ID_SALES'),\n  readEnv('TELEGRAM_CHAT_ID_CS'),\n  readEnv('TELEGRAM_CHAT_ID_FINANCE'),\n].filter(Boolean));\nconst resolveRole = (cid) => {\n  if (execChatId && cid === execChatId) return 'executive';\n  if (divisionChatIds.has(cid)) return 'operator';\n  return 'umum_only';\n};\nconst user_role = resolveRole(chatId);\nconst branch_id = 'ALL';\n\nconst rawAllowed = readEnv('TELEGRAM_ALLOWED_CHAT_IDS');\nconst fallbackIds = [\n  execChatId,\n  readEnv('TELEGRAM_CHAT_ID_OPS'),\n  readEnv('TELEGRAM_CHAT_ID_SALES'),\n  readEnv('TELEGRAM_CHAT_ID_CS'),\n  readEnv('TELEGRAM_CHAT_ID_FINANCE'),\n].filter(Boolean);\nconst allowedSet = new Set(\n  (rawAllowed ? rawAllowed.split(',') : fallbackIds)\n    .map((s) => s.trim())\n    .filter(Boolean)\n);\n\nif (!chatId || !allowedSet.has(chatId)) {\n  return [{ json: { allowed: false, reason: 'unauthorized_chat', chat_id: chatId, chat_type: chatType, teks: '', voice_file_id: '', user_role: 'umum_only', branch_id } }];\n}\n\nconst rawText = String(msg.text || '');\nconst rawCaption = String(msg.caption || '');\nconst voiceFileId = String(msg.voice?.file_id || '').trim();\n\nif (chatType === 'private') {\n  const teks = rawText.trim();\n  return [{\n    json: {\n      allowed: Boolean(teks || voiceFileId),\n      reason: teks || voiceFileId ? 'private_allowed' : 'empty_message',\n      chat_id: chatId,\n      chat_type: chatType,\n      teks,\n      voice_file_id: voiceFileId,\n      user_role,\n      branch_id,\n    },\n  }];\n}\n\nif (chatType === 'group' || chatType === 'supergroup') {\n  const botUsername = readEnv('TELEGRAM_BOT_USERNAME').replace(/^@+/, '');\n  const escRe = (s) => s.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');\n  const hasTrigger = (s) => {\n    const txt = String(s || '').trim();\n    if (!txt) return false;\n    if (/^\\/tanya(?:@[A-Za-z0-9_]+)?(?:\\s|$)/i.test(txt)) return true;\n    if (botUsername) {\n      const mentionRe = new RegExp(`(?:^|\\\\s)@${escRe(botUsername)}(?![A-Za-z0-9_])`, 'i');\n      if (mentionRe.test(txt)) return true;\n    }\n    return false;\n  };\n  const stripTrigger = (s) => {\n    let out = String(s || '').trim();\n    out = out.replace(/^\\/tanya(?:@[A-Za-z0-9_]+)?(?:\\s+|$)/i, '');\n    if (botUsername) {\n      const mentionRe = new RegExp(`(^|\\\\s)@${escRe(botUsername)}(?![A-Za-z0-9_])`, 'gi');\n      out = out.replace(mentionRe, '$1');\n    }\n    return out.replace(/\\s{2,}/g, ' ').trim();\n  };\n\n  if (rawText.trim()) {\n    if (!hasTrigger(rawText)) {\n      return [{ json: { allowed: false, reason: 'group_no_trigger', chat_id: chatId, chat_type: chatType, teks: '', voice_file_id: '', user_role, branch_id } }];\n    }\n    const cleanText = stripTrigger(rawText);\n    return [{\n      json: {\n        allowed: Boolean(cleanText),\n        reason: cleanText ? 'group_text_triggered' : 'empty_after_strip',\n        chat_id: chatId,\n        chat_type: chatType,\n        teks: cleanText,\n        voice_file_id: '',\n        user_role,\n        branch_id,\n      },\n    }];\n  }\n\n  if (voiceFileId) {\n    if (!hasTrigger(rawCaption)) {\n      return [{ json: { allowed: false, reason: 'group_voice_no_trigger', chat_id: chatId, chat_type: chatType, teks: '', voice_file_id: '', user_role, branch_id } }];\n    }\n    return [{\n      json: {\n        allowed: true,\n        reason: 'group_voice_triggered',\n        chat_id: chatId,\n        chat_type: chatType,\n        teks: '',\n        voice_file_id: voiceFileId,\n        user_role,\n        branch_id,\n      },\n    }];\n  }\n\n  return [{ json: { allowed: false, reason: 'group_unsupported_update', chat_id: chatId, chat_type: chatType, teks: '', voice_file_id: '', user_role, branch_id } }];\n}\n\nreturn [{ json: { allowed: false, reason: 'unsupported_chat_type', chat_id: chatId, chat_type: chatType, teks: '', voice_file_id: '', user_role: 'umum_only', branch_id } }];"
+      },
+      "id": "40000004-0004-4000-8000-000000000002",
+      "name": "Ekstrak Pesan Telegram",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-diizinkan",
+              "leftValue": "={{ $json.allowed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "40000004-0004-4000-8000-000000000019",
+      "name": "IF Diizinkan?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        620,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-teks-ada",
+              "leftValue": "={{ $json.teks }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "40000004-0004-4000-8000-000000000003",
+      "name": "Teks Ada?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        840,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:5678/webhook/tanya-data",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ pertanyaan: $('Ekstrak Pesan Telegram').first().json.teks, kanal: 'telegram', session_id: 'telegram:' + $('Ekstrak Pesan Telegram').first().json.chat_id, user_role: $('Ekstrak Pesan Telegram').first().json.user_role, branch_id: $('Ekstrak Pesan Telegram').first().json.branch_id }) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "40000004-0004-4000-8000-000000000004",
+      "name": "Tanya Agent (Teks)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1080,
+        220
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GANTI-ID-WEBHOOK-SECRET",
+          "name": "Shared Webhook Secret (X-Webhook-Secret)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const escapeHtml = (s) => String(s ?? '')\n  .replace(/&/g, '&amp;')\n  .replace(/</g, '&lt;')\n  .replace(/>/g, '&gt;');\n\nconst formatTelegramHtml = (raw, maxLen = 4000) => {\n  const plain = String(raw ?? '');\n  if (plain.length <= maxLen) {\n    const escaped = escapeHtml(plain);\n    if (escaped.length <= maxLen) return escaped;\n  }\n  const suffix = '\\n…(terpotong)';\n  const budget = maxLen - suffix.length;\n  let acc = '';\n  let escLen = 0;\n  for (const ch of plain) {\n    const chEscLen = ch === '&' ? 5 : (ch === '<' || ch === '>') ? 4 : ch.length;\n    if (escLen + chEscLen > budget || acc.length + ch.length > budget) break;\n    acc += ch;\n    escLen += chEscLen;\n  }\n  return escapeHtml(acc + suffix);\n};\n\nconst r = $json || {};\nlet rawTeks;\nif (r.status === 'dijawab') {\n  const queries = Array.isArray(r.query_dipakai) ? r.query_dipakai : [];\n  const q = queries.map(x => '- ' + (x?.tool || '') + ' ' + JSON.stringify(x?.parameter || {})).join('\\n');\n  rawTeks = (r.jawaban || '') + (r.periode ? '\\n\\nPeriode data: ' + r.periode : '') + (q ? '\\n\\nQuery yang dipakai:\\n' + q : '');\n} else {\n  rawTeks = r.jawaban || 'Maaf, asisten Beesa belum bisa menjawab sekarang. Coba lagi sebentar lagi.';\n}\nconst teks = formatTelegramHtml(rawTeks, 4000);\nreturn [{ json: { chat_id: $('Ekstrak Pesan Telegram').first().json.chat_id, teks, chart_url: r.chart_url || '' } }];"
+      },
+      "id": "40000004-0004-4000-8000-000000000005",
+      "name": "Susun Balasan Teks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.teks }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "40000004-0004-4000-8000-000000000006",
+      "name": "Balas Jawaban Teks",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1560,
+        220
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "GANTI-ID-TELEGRAM",
+          "name": "Telegram Bot API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-chart-teks",
+              "leftValue": "={{ $('Susun Balasan Teks').first().json.chart_url }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "40000004-0004-4000-8000-000000000007",
+      "name": "Ada Chart (Teks)?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1800,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendPhoto",
+        "chatId": "={{ $('Susun Balasan Teks').first().json.chat_id }}",
+        "binaryData": false,
+        "file": "={{ $('Susun Balasan Teks').first().json.chart_url }}",
+        "additionalFields": {}
+      },
+      "id": "40000004-0004-4000-8000-000000000008",
+      "name": "Kirim Chart (Teks)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2040,
+        220
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "GANTI-ID-TELEGRAM",
+          "name": "Telegram Bot API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-voice-ada",
+              "leftValue": "={{ $json.voice_file_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "40000004-0004-4000-8000-000000000009",
+      "name": "Ada Voice Note?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1080,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "get",
+        "fileId": "={{ $json.voice_file_id }}",
+        "download": true
+      },
+      "id": "40000004-0004-4000-8000-000000000010",
+      "name": "Unduh Voice Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1320,
+        500
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "GANTI-ID-TELEGRAM",
+          "name": "Telegram Bot API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first();\nconst orig = (item.binary && item.binary.data) || null;\nif (!orig) {\n  throw new Error('Binary voice note (data) tidak ditemukan dari Telegram.');\n}\nconst rawName = String(orig.fileName || 'voice.ogg');\nconst baseName = rawName.replace(/\\.[^.]+$/, '') || 'voice';\nconst fileName = `${baseName}.ogg`;\nconst buf = await this.helpers.getBinaryDataBuffer(0, 'data');\nconst normalized = await this.helpers.prepareBinaryData(buf, fileName, 'audio/ogg');\nnormalized.fileName = fileName;\nnormalized.fileExtension = 'ogg';\nnormalized.mimeType = 'audio/ogg';\nreturn [{\n  json: item.json,\n  binary: {\n    ...item.binary,\n    data: normalized\n  }\n}];"
+      },
+      "id": "40000004-0004-4000-8000-000000000018",
+      "name": "Normalisasi Metadata Voice",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1500,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:5678/webhook/tanya-suara",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "suara",
+              "inputDataFieldName": "data"
+            },
+            {
+              "parameterType": "formData",
+              "name": "session_id",
+              "value": "={{ 'telegram:' + $('Ekstrak Pesan Telegram').first().json.chat_id }}"
+            },
+            {
+              "parameterType": "formData",
+              "name": "user_role",
+              "value": "={{ $('Ekstrak Pesan Telegram').first().json.user_role }}"
+            },
+            {
+              "parameterType": "formData",
+              "name": "branch_id",
+              "value": "={{ $('Ekstrak Pesan Telegram').first().json.branch_id }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "id": "40000004-0004-4000-8000-000000000011",
+      "name": "Kirim ke Tanya Suara",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1680,
+        460
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GANTI-ID-WEBHOOK-SECRET",
+          "name": "Shared Webhook Secret (X-Webhook-Secret)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const escapeHtml = (s) => String(s ?? '')\n  .replace(/&/g, '&amp;')\n  .replace(/</g, '&lt;')\n  .replace(/>/g, '&gt;');\n\nconst formatTelegramHtml = (raw, maxLen = 4000) => {\n  const plain = String(raw ?? '');\n  if (plain.length <= maxLen) {\n    const escaped = escapeHtml(plain);\n    if (escaped.length <= maxLen) return escaped;\n  }\n  const suffix = '\\n…(terpotong)';\n  const budget = maxLen - suffix.length;\n  let acc = '';\n  let escLen = 0;\n  for (const ch of plain) {\n    const chEscLen = ch === '&' ? 5 : (ch === '<' || ch === '>') ? 4 : ch.length;\n    if (escLen + chEscLen > budget || acc.length + ch.length > budget) break;\n    acc += ch;\n    escLen += chEscLen;\n  }\n  return escapeHtml(acc + suffix);\n};\n\nconst r = $json || {};\nconst chat_id = $('Ekstrak Pesan Telegram').first().json.chat_id;\nconst header = r.pertanyaan_terbaca ? 'Pertanyaan (suara): ' + r.pertanyaan_terbaca + '\\n\\n' : '';\nlet isi;\nif (r.status === 'dijawab') {\n  const queries = Array.isArray(r.query_dipakai) ? r.query_dipakai : [];\n  const q = queries.map(x => '- ' + (x?.tool || '') + ' ' + JSON.stringify(x?.parameter || {})).join('\\n');\n  isi = (r.jawaban || '') + (r.periode ? '\\n\\nPeriode data: ' + r.periode : '') + (q ? '\\n\\nQuery yang dipakai:\\n' + q : '');\n} else {\n  isi = r.jawaban || 'Maaf, asisten Beesa belum bisa memproses pesan suara sekarang. Coba lagi sebentar lagi.';\n}\nconst teks = formatTelegramHtml(header + isi, 4000);\nconst item = {\n  json: {\n    chat_id,\n    teks,\n    chart_url: r.chart_url || '',\n    ada_audio: Boolean(r.audio_base64)\n  }\n};\nif (r.audio_base64) {\n  const buf = Buffer.from(r.audio_base64, 'base64');\n  item.binary = {\n    audio: await this.helpers.prepareBinaryData(buf, 'jawaban.ogg', r.audio_mime || 'audio/ogg')\n  };\n}\nreturn [item];"
+      },
+      "id": "40000004-0004-4000-8000-000000000012",
+      "name": "Siapkan Balasan Suara",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1880,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.teks }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "40000004-0004-4000-8000-000000000013",
+      "name": "Balas Teks (Suara)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2140,
+        380
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "GANTI-ID-TELEGRAM",
+          "name": "Telegram Bot API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-chart-suara",
+              "leftValue": "={{ $json.chart_url }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "40000004-0004-4000-8000-000000000014",
+      "name": "Ada Chart (Suara)?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2140,
+        540
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendPhoto",
+        "chatId": "={{ $json.chat_id }}",
+        "binaryData": false,
+        "file": "={{ $json.chart_url }}",
+        "additionalFields": {}
+      },
+      "id": "40000004-0004-4000-8000-000000000015",
+      "name": "Kirim Chart (Suara)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2380,
+        540
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "id": "GANTI-ID-TELEGRAM",
+          "name": "Telegram Bot API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-audio-ada",
+              "leftValue": "={{ $json.ada_audio }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "40000004-0004-4000-8000-000000000016",
+      "name": "Ada Audio Balasan?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2140,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendAudio",
+        "chatId": "={{ $json.chat_id }}",
+        "binaryData": true,
+        "binaryPropertyName": "audio",
+        "additionalFields": {}
+      },
+      "id": "40000004-0004-4000-8000-000000000017",
+      "name": "Kirim Audio Balasan",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2380,
+        700
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "telegramApi": {
+          "id": "GANTI-ID-TELEGRAM",
+          "name": "Telegram Bot API"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Ekstrak Pesan Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ekstrak Pesan Telegram": {
+      "main": [
+        [
+          {
+            "node": "IF Diizinkan?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Diizinkan?": {
+      "main": [
+        [
+          {
+            "node": "Teks Ada?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Teks Ada?": {
+      "main": [
+        [
+          {
+            "node": "Tanya Agent (Teks)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ada Voice Note?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tanya Agent (Teks)": {
+      "main": [
+        [
+          {
+            "node": "Susun Balasan Teks",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Susun Balasan Teks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Susun Balasan Teks": {
+      "main": [
+        [
+          {
+            "node": "Balas Jawaban Teks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Balas Jawaban Teks": {
+      "main": [
+        [
+          {
+            "node": "Ada Chart (Teks)?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ada Chart (Teks)?": {
+      "main": [
+        [
+          {
+            "node": "Kirim Chart (Teks)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Ada Voice Note?": {
+      "main": [
+        [
+          {
+            "node": "Unduh Voice Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Unduh Voice Telegram": {
+      "main": [
+        [
+          {
+            "node": "Normalisasi Metadata Voice",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Siapkan Balasan Suara",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalisasi Metadata Voice": {
+      "main": [
+        [
+          {
+            "node": "Kirim ke Tanya Suara",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Kirim ke Tanya Suara": {
+      "main": [
+        [
+          {
+            "node": "Siapkan Balasan Suara",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Siapkan Balasan Suara",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Siapkan Balasan Suara": {
+      "main": [
+        [
+          {
+            "node": "Balas Teks (Suara)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Ada Chart (Suara)?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Ada Audio Balasan?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ada Chart (Suara)?": {
+      "main": [
+        [
+          {
+            "node": "Kirim Chart (Suara)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Ada Audio Balasan?": {
+      "main": [
+        [
+          {
+            "node": "Kirim Audio Balasan",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Jakarta",
+    "errorWorkflow": "GANTI-ID-WF-ERROR-HANDLER"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "beesa"
+    },
+    {
+      "name": "telegram"
+    },
+    {
+      "name": "chatbot"
+    }
+  ]
+}

@@ -1,0 +1,1694 @@
+{
+  "name": "Beesa · RAG Ingest Google Drive",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## RAG Ingest Google Drive (`produck` / `rag.*`)\nSinkronisasi inkremental 5 subfolder RBAC (`umum`, `operator`, `supervisor`, `regional`, `executive`) di bawah `$env.GDRIVE_RAG_ROOT_FOLDER_ID`.\n- **Triggers:** Manual Trigger, Schedule setiap 7 hari, dan Webhook `POST /webhook/rag-sync-gdrive` (`X-Webhook-Secret` / opsional `{\"force_reindex\": true}`).\n- **Kredensial Drive:** `GANTI-ID-GDRIVE` (`googleDriveOAuth2Api` dengan Custom Scopes `https://www.googleapis.com/auth/drive.readonly`).\n- **Pruning & Atomik:** Menghapus dokumen yang hilang/dipindah dari subfolder, memotong teks (max `200` chunk), batch embedding OpenAI `text-embedding-3-small` (`batchSize <= 50`), lalu upsert atomik per dokumen ke `rag.documents` & `rag.document_chunks`.",
+        "height": 220,
+        "width": 780
+      },
+      "id": "b0000011-0011-4000-8000-000000000000",
+      "name": "Catatan RAG Ingest",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        100,
+        -40
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "b0000011-0011-4000-8000-000000000001",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        100,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "daysInterval": 7
+            }
+          ]
+        }
+      },
+      "id": "b0000011-0011-4000-8000-000000000002",
+      "name": "Schedule 7 hari",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        100,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "rag-sync-gdrive",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "b0000011-0011-4000-8000-000000000003",
+      "name": "Webhook Sync RAG",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        100,
+        580
+      ],
+      "webhookId": "b0000011-0011-4000-8000-000000000301",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GANTI-ID-WEBHOOK-SECRET",
+          "name": "Shared Webhook Secret (X-Webhook-Secret)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { via_webhook: false, force_reindex: false } }];"
+      },
+      "id": "b0000011-0011-4000-8000-000000000004",
+      "name": "Siapkan Konteks Jadwal",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        340,
+        310
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || {};\nreturn [{ json: { via_webhook: true, force_reindex: Boolean(body.force_reindex) } }];"
+      },
+      "id": "b0000011-0011-4000-8000-000000000005",
+      "name": "Siapkan Konteks Webhook",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        340,
+        580
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const readEnv = (k) => {\n  try {\n    const v = $env[k];\n    if (v !== undefined && v !== null) return String(v).trim();\n  } catch (_) {}\n  try {\n    if (typeof process !== 'undefined' && process.env && process.env[k] !== undefined) {\n      return String(process.env[k]).trim();\n    }\n  } catch (_) {}\n  return '';\n};\nconst ctx = $input.first().json || {};\nconst root_folder_id = readEnv('GDRIVE_RAG_ROOT_FOLDER_ID');\nreturn [{\n  json: {\n    via_webhook: Boolean(ctx.via_webhook),\n    force_reindex: Boolean(ctx.force_reindex),\n    root_folder_id,\n    valid: Boolean(root_folder_id)\n  }\n}];"
+      },
+      "id": "b0000011-0011-4000-8000-000000000006",
+      "name": "Validasi Root Folder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        580,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-root-folder",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b0000011-0011-4000-8000-000000000007",
+      "name": "IF Root Folder Ada?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        800,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-webhook-missing-root",
+              "leftValue": "={{ $('Validasi Root Folder').first().json.via_webhook }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b0000011-0011-4000-8000-000000000008",
+      "name": "IF Webhook Config Hilang?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1040,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'error', error: 'missing_gdrive_root_folder_id', message: 'Environment GDRIVE_RAG_ROOT_FOLDER_ID belum diisi.' }) }}",
+        "options": {
+          "responseCode": 400,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "b0000011-0011-4000-8000-000000000009",
+      "name": "Balas 400 Config Hilang",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1280,
+        580
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "Environment GDRIVE_RAG_ROOT_FOLDER_ID belum diisi."
+      },
+      "id": "b0000011-0011-4000-8000-000000000010",
+      "name": "Stop Config Hilang",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1280,
+        740
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://www.googleapis.com/drive/v3/files",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ `'${$json.root_folder_id}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false` }}"
+            },
+            {
+              "name": "fields",
+              "value": "nextPageToken, files(id, name)"
+            },
+            {
+              "name": "pageSize",
+              "value": "100"
+            },
+            {
+              "name": "supportsAllDrives",
+              "value": "true"
+            },
+            {
+              "name": "includeItemsFromAllDrives",
+              "value": "true"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "pageToken",
+                    "value": "={{ $response.body.nextPageToken }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body || !$response.body.nextPageToken }}",
+              "limitPagesFetched": true,
+              "maxRequests": 10
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "b0000011-0011-4000-8000-000000000011",
+      "name": "Daftar Subfolder Drive",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1040,
+        360
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "GANTI-ID-GDRIVE",
+          "name": "Google Drive OAuth2 (drive.readonly)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const ROLE_MAP = {\n  umum: ['executive', 'supervisor', 'operator', 'regional', 'umum_only'],\n  operator: ['executive', 'supervisor', 'operator'],\n  supervisor: ['executive', 'supervisor'],\n  regional: ['executive', 'regional'],\n  executive: ['executive']\n};\nconst seenScopes = new Set();\nconst matched = [];\nfor (const item of $input.all()) {\n  const files = Array.isArray(item.json?.files) ? item.json.files : [];\n  for (const f of files) {\n    const scope = String(f?.name || '').trim().toLowerCase();\n    if (!ROLE_MAP[scope] || seenScopes.has(scope)) continue;\n    seenScopes.add(scope);\n    matched.push({\n      json: {\n        _has_folder: true,\n        folder_id: String(f.id || '').trim(),\n        folder_scope: scope,\n        allowed_roles: ROLE_MAP[scope]\n      }\n    });\n  }\n}\nif (matched.length === 0) {\n  return [{ json: { _has_folder: false } }];\n}\nreturn matched;"
+      },
+      "id": "b0000011-0011-4000-8000-000000000012",
+      "name": "Petakan 5 Subfolder RBAC",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1280,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-ada-subfolder",
+              "leftValue": "={{ $json._has_folder }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b0000011-0011-4000-8000-000000000013",
+      "name": "IF Ada Subfolder Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1500,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{\n  json: {\n    status: 'ok',\n    scanned: 0,\n    synced: 0,\n    skipped: 0,\n    deleted: 0,\n    failed: 0,\n    errors: ['Tidak ditemukan subfolder umum, operator, supervisor, regional, atau executive di folder root Drive.']\n  }\n}];"
+      },
+      "id": "b0000011-0011-4000-8000-000000000014",
+      "name": "Hasil Tanpa Subfolder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1740,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://www.googleapis.com/drive/v3/files",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ `'${$json.folder_id}' in parents and trashed = false` }}"
+            },
+            {
+              "name": "fields",
+              "value": "nextPageToken, files(id, name, mimeType, modifiedTime, webViewLink, parents)"
+            },
+            {
+              "name": "pageSize",
+              "value": "100"
+            },
+            {
+              "name": "supportsAllDrives",
+              "value": "true"
+            },
+            {
+              "name": "includeItemsFromAllDrives",
+              "value": "true"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "pageToken",
+                    "value": "={{ $response.body.nextPageToken }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body || !$response.body.nextPageToken }}",
+              "limitPagesFetched": true,
+              "maxRequests": 20
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "b0000011-0011-4000-8000-000000000015",
+      "name": "Daftar File Per Subfolder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1740,
+        240
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "GANTI-ID-GDRIVE",
+          "name": "Google Drive OAuth2 (drive.readonly)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-err-list-drive",
+              "leftValue": "={{ $('Daftar File Per Subfolder').all().some(i => Boolean(i.json?.error)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b0000011-0011-4000-8000-000000000043",
+      "name": "IF Error List File Drive?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1860,
+        280
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, drive_file_id, title, folder_scope, drive_modified_at::text AS drive_modified_at, content_sha256\nFROM rag.documents;",
+        "options": {}
+      },
+      "id": "b0000011-0011-4000-8000-000000000016",
+      "name": "Baca Dokumen Eksisting (PG)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1980,
+        200
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "postgres": {
+          "id": "GANTI-ID-PG-RW",
+          "name": "VM2 Postgres produck (RW - App/Audit)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Validasi Root Folder').first().json;\nconst ROLE_MAP = {\n  umum: ['executive', 'supervisor', 'operator', 'regional', 'umum_only'],\n  operator: ['executive', 'supervisor', 'operator'],\n  supervisor: ['executive', 'supervisor'],\n  regional: ['executive', 'regional'],\n  executive: ['executive']\n};\n\nconst folderById = new Map();\nfor (const item of $('Petakan 5 Subfolder RBAC').all()) {\n  const j = item.json || {};\n  if (j.folder_id && ROLE_MAP[j.folder_scope]) {\n    folderById.set(j.folder_id, { folder_scope: j.folder_scope, allowed_roles: j.allowed_roles });\n  }\n}\n\nconst existingById = new Map();\nfor (const item of $input.all()) {\n  const row = item.json || {};\n  if (row.drive_file_id) {\n    existingById.set(String(row.drive_file_id), row);\n  }\n}\n\nlet scanned = 0;\nlet skipped = 0;\nconst skipped_notes = [];\nconst activeFiles = new Map();\n\nconst classifyFile = (mime, name) => {\n  if (mime === 'application/vnd.google-apps.document') return 'gdoc';\n  if (mime === 'application/pdf') return 'pdf';\n  if (mime === 'text/plain' || mime === 'text/markdown' || mime === 'text/x-markdown') return 'text';\n  if (!String(mime).startsWith('application/vnd.google-apps.') && /\\.(txt|md)$/i.test(String(name || ''))) return 'text';\n  return null;\n};\n\nfor (const page of $('Daftar File Per Subfolder').all()) {\n  const files = Array.isArray(page.json?.files) ? page.json.files : [];\n  for (const f of files) {\n    const fid = String(f?.id || '').trim();\n    if (!fid) continue;\n    const parents = Array.isArray(f.parents) ? f.parents : [];\n    const matchedFolder = parents.map(p => folderById.get(String(p))).find(Boolean);\n    if (!matchedFolder) continue;\n\n    scanned += 1;\n    const title = String(f.name || fid).trim();\n    const mime = String(f.mimeType || '').trim();\n    const kind = classifyFile(mime, title);\n    if (!kind) {\n      skipped += 1;\n      skipped_notes.push(`Lewati '${matchedFolder.folder_scope}/${title}' (${mime || 'unknown'}): format belum didukung.`);\n      continue;\n    }\n    if (!activeFiles.has(fid)) {\n      activeFiles.set(fid, {\n        drive_file_id: fid,\n        title,\n        mime_type: mime,\n        kind,\n        folder_scope: matchedFolder.folder_scope,\n        allowed_roles: matchedFolder.allowed_roles,\n        drive_url: String(f.webViewLink || ''),\n        drive_modified_at: String(f.modifiedTime || '')\n      });\n    }\n  }\n}\n\nconst delete_ids = [];\nfor (const existingId of existingById.keys()) {\n  if (!activeFiles.has(existingId)) {\n    delete_ids.push(existingId);\n  }\n}\n\nconst to_sync_files = [];\nfor (const f of activeFiles.values()) {\n  const prev = existingById.get(f.drive_file_id);\n  if (!ctx.force_reindex && prev && prev.folder_scope === f.folder_scope && prev.drive_modified_at && f.drive_modified_at) {\n    const prevMs = Date.parse(prev.drive_modified_at);\n    const currMs = Date.parse(f.drive_modified_at);\n    if (!Number.isNaN(prevMs) && !Number.isNaN(currMs) && prevMs === currMs) {\n      skipped += 1;\n      continue;\n    }\n  }\n  to_sync_files.push(f);\n}\n\nreturn [{\n  json: {\n    via_webhook: Boolean(ctx.via_webhook),\n    scanned,\n    skipped,\n    skipped_notes,\n    delete_ids,\n    to_sync_count: to_sync_files.length,\n    to_sync_files\n  }\n}];"
+      },
+      "id": "b0000011-0011-4000-8000-000000000017",
+      "name": "Hitung Diff & Daftar Pruning",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2220,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH target AS (\n  SELECT jsonb_array_elements_text($1::jsonb) AS drive_file_id\n),\ndeleted_rows AS (\n  DELETE FROM rag.documents d\n  USING target t\n  WHERE d.drive_file_id = t.drive_file_id\n  RETURNING d.drive_file_id\n)\nSELECT count(*)::int AS deleted_count FROM deleted_rows;",
+        "options": {
+          "queryReplacement": "={{ [ JSON.stringify($json.delete_ids || []) ] }}"
+        }
+      },
+      "id": "b0000011-0011-4000-8000-000000000018",
+      "name": "Hapus Dokumen Hilang (PG)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2460,
+        160
+      ],
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "postgres": {
+          "id": "GANTI-ID-PG-RW",
+          "name": "VM2 Postgres produck (RW - App/Audit)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-ada-file-sync",
+              "leftValue": "={{ $('Hitung Diff & Daftar Pruning').first().json.to_sync_count > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b0000011-0011-4000-8000-000000000019",
+      "name": "IF Ada File Di-Sync?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2700,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const files = $('Hitung Diff & Daftar Pruning').first().json.to_sync_files || [];\nreturn files.map(f => ({ json: f }));"
+      },
+      "id": "b0000011-0011-4000-8000-000000000020",
+      "name": "Expand File Sync",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2920,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "b0000011-0011-4000-8000-000000000021",
+      "name": "Loop Per File",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        3140,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-is-gdoc",
+              "leftValue": "={{ $json.kind === 'gdoc' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b0000011-0011-4000-8000-000000000022",
+      "name": "IF Google Docs?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3360,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ `https://www.googleapis.com/drive/v3/files/${$json.drive_file_id}/export` }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "mimeType",
+              "value": "text/plain"
+            },
+            {
+              "name": "supportsAllDrives",
+              "value": "true"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "data"
+            }
+          },
+          "timeout": 45000
+        }
+      },
+      "id": "b0000011-0011-4000-8000-000000000023",
+      "name": "Export Google Doc (Drive)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        3600,
+        100
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "GANTI-ID-GDRIVE",
+          "name": "Google Drive OAuth2 (drive.readonly)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ `https://www.googleapis.com/drive/v3/files/${$json.drive_file_id}` }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "alt",
+              "value": "media"
+            },
+            {
+              "name": "supportsAllDrives",
+              "value": "true"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "id": "b0000011-0011-4000-8000-000000000024",
+      "name": "Download File Drive",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        3600,
+        340
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "GANTI-ID-GDRIVE",
+          "name": "Google Drive OAuth2 (drive.readonly)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-is-pdf",
+              "leftValue": "={{ $('Loop Per File').first(1, -1).json.kind === 'pdf' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b0000011-0011-4000-8000-000000000025",
+      "name": "IF PDF Binary?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3840,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "binaryPropertyName": "data",
+        "options": {
+          "joinPages": true
+        }
+      },
+      "id": "b0000011-0011-4000-8000-000000000026",
+      "name": "Ekstrak Teks PDF",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        4080,
+        240
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const buf = await this.helpers.getBinaryDataBuffer(0, 'data');\nreturn [{ json: { text: buf.toString('utf8') } }];"
+      },
+      "id": "b0000011-0011-4000-8000-000000000027",
+      "name": "Baca Teks UTF-8",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4080,
+        420
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const sha256Utf8 = (str) => {\n  const bytes = [];\n  const encoded = unescape(encodeURIComponent(str));\n  for (let i = 0; i < encoded.length; i++) bytes.push(encoded.charCodeAt(i));\n  const bitLen = bytes.length * 8;\n  bytes.push(0x80);\n  while ((bytes.length % 64) !== 56) bytes.push(0);\n  const hi = Math.floor(bitLen / 0x100000000);\n  const lo = bitLen >>> 0;\n  bytes.push((hi >>> 24) & 0xff, (hi >>> 16) & 0xff, (hi >>> 8) & 0xff, hi & 0xff);\n  bytes.push((lo >>> 24) & 0xff, (lo >>> 16) & 0xff, (lo >>> 8) & 0xff, lo & 0xff);\n  const H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];\n  const K = [\n    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,\n    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,\n    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,\n    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,\n    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,\n    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,\n    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,\n    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2\n  ];\n  const rotr = (n, x) => (x >>> n) | (x << (32 - n));\n  const W = new Array(64);\n  for (let off = 0; off < bytes.length; off += 64) {\n    for (let t = 0; t < 16; t++) {\n      const i = off + t * 4;\n      W[t] = (bytes[i] << 24) | (bytes[i + 1] << 16) | (bytes[i + 2] << 8) | bytes[i + 3];\n    }\n    for (let t = 16; t < 64; t++) {\n      const s0 = rotr(7, W[t - 15]) ^ rotr(18, W[t - 15]) ^ (W[t - 15] >>> 3);\n      const s1 = rotr(17, W[t - 2]) ^ rotr(19, W[t - 2]) ^ (W[t - 2] >>> 10);\n      W[t] = (W[t - 16] + s0 + W[t - 7] + s1) | 0;\n    }\n    let [a, b, c, d, e, f, g, h] = H;\n    for (let t = 0; t < 64; t++) {\n      const S1 = rotr(6, e) ^ rotr(11, e) ^ rotr(25, e);\n      const ch = (e & f) ^ ((~e) & g);\n      const temp1 = (h + S1 + ch + K[t] + W[t]) | 0;\n      const S0 = rotr(2, a) ^ rotr(13, a) ^ rotr(22, a);\n      const maj = (a & b) ^ (a & c) ^ (b & c);\n      const temp2 = (S0 + maj) | 0;\n      h = g; g = f; f = e; e = (d + temp1) | 0;\n      d = c; c = b; b = a; a = (temp1 + temp2) | 0;\n    }\n    H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0;\n    H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;\n  }\n  return H.map(w => (w >>> 0).toString(16).padStart(8, '0')).join('');\n};\n\nconst meta = $('Loop Per File').first(1, -1).json;\nconst inp = $input.first().json || {};\nconst rawText = String(inp.text ?? inp.data ?? inp.content ?? '')\n  .replace(/^\\uFEFF/, '')\n  .replace(/\\u0000/g, '')\n  .replace(/\\r\\n?/g, '\\n')\n  .replace(/\\n{3,}/g, '\\n\\n')\n  .trim();\n\nif (!rawText) {\n  return [{\n    json: {\n      _extract_ok: false,\n      error: `Dokumen '${meta.title}' kosong atau berupa PDF scan gambar tanpa lapisan teks.`,\n      meta\n    }\n  }];\n}\n\nconst content_sha256 = sha256Utf8(rawText);\nconst targetSize = 1000;\nconst overlap = 150;\nconst maxChunks = 200;\n\nconst splitLongSegment = (seg) => {\n  const parts = [];\n  let start = 0;\n  while (start < seg.length) {\n    const end = Math.min(seg.length, start + targetSize);\n    parts.push(seg.slice(start, end).trim());\n    if (end >= seg.length) break;\n    start = Math.max(start + 1, end - overlap);\n  }\n  return parts.filter(Boolean);\n};\n\nconst paragraphs = rawText.split(/\\n\\n+/).map(p => p.trim()).filter(Boolean);\nconst chunks = [];\nlet buffer = '';\nfor (const p of paragraphs) {\n  if (chunks.length >= maxChunks) break;\n  const candidate = buffer ? `${buffer}\\n\\n${p}` : p;\n  if (candidate.length <= targetSize) {\n    buffer = candidate;\n    continue;\n  }\n  if (buffer) {\n    chunks.push(buffer);\n    if (chunks.length >= maxChunks) {\n      buffer = '';\n      break;\n    }\n    const tail = buffer.slice(Math.max(0, buffer.length - overlap)).trim();\n    buffer = tail && (tail.length + 2 + p.length <= targetSize) ? `${tail}\\n\\n${p}` : '';\n    if (buffer) continue;\n  }\n  if (p.length <= targetSize) {\n    buffer = p;\n  } else {\n    for (const part of splitLongSegment(p)) {\n      if (chunks.length >= maxChunks) break;\n      chunks.push(part);\n    }\n    buffer = '';\n  }\n}\nif (buffer && chunks.length < maxChunks) {\n  chunks.push(buffer);\n}\n\nconst chunkItems = chunks.slice(0, maxChunks).map((content, idx) => ({\n  chunk_index: idx,\n  content\n}));\n\nif (chunkItems.length === 0) {\n  return [{\n    json: {\n      _extract_ok: false,\n      error: `Dokumen '${meta.title}' tidak menghasilkan chunk teks valid.`,\n      meta\n    }\n  }];\n}\n\nconst batchSize = 50;\nconst batches = [];\nfor (let i = 0; i < chunkItems.length; i += batchSize) {\n  batches.push({\n    json: {\n      _extract_ok: true,\n      meta,\n      content_sha256,\n      chunks: chunkItems,\n      batch_index: Math.floor(i / batchSize),\n      texts: chunkItems.slice(i, i + batchSize).map(c => c.content)\n    }\n  });\n}\nreturn batches;"
+      },
+      "id": "b0000011-0011-4000-8000-000000000028",
+      "name": "Siapkan Teks & Chunks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4360,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-chunks-siap",
+              "leftValue": "={{ $json._extract_ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b0000011-0011-4000-8000-000000000029",
+      "name": "IF Chunks Siap?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4600,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/embeddings",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'text-embedding-3-small', input: $json.texts }) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "b0000011-0011-4000-8000-000000000030",
+      "name": "Embed Batch (OpenAI)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        4840,
+        160
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "openAiApi": {
+          "id": "GANTI-ID-OPENAI",
+          "name": "OpenAI API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const prep = $('Siapkan Teks & Chunks').first(0, -1).json;\nconst meta = prep.meta;\nconst chunks = prep.chunks || [];\nconst vectors = [];\n\nfor (const item of $input.all()) {\n  const j = item.json || {};\n  if (j.error) {\n    return [{\n      json: {\n        _embed_ok: false,\n        error: j.error.message || JSON.stringify(j.error)\n      }\n    }];\n  }\n  const data = Array.isArray(j.data) ? j.data.slice().sort((a, b) => (a.index ?? 0) - (b.index ?? 0)) : [];\n  for (const d of data) {\n    if (Array.isArray(d.embedding)) vectors.push(d.embedding);\n  }\n}\n\nif (vectors.length !== chunks.length) {\n  return [{\n    json: {\n      _embed_ok: false,\n      error: `Jumlah embedding (${vectors.length}) tidak sesuai chunk (${chunks.length}) untuk '${meta.title}'.`\n    }\n  }];\n}\n\nconst payload = chunks.map((c, idx) => ({\n  chunk_index: c.chunk_index,\n  content: c.content,\n  embedding: '[' + vectors[idx].join(',') + ']',\n  metadata: {\n    doc_title: meta.title,\n    folder_scope: meta.folder_scope,\n    total_chunks: chunks.length\n  }\n}));\n\nreturn [{\n  json: {\n    _embed_ok: true,\n    meta,\n    content_sha256: prep.content_sha256,\n    chunk_count: payload.length,\n    allowed_roles_json: JSON.stringify(meta.allowed_roles || []),\n    chunks_json: JSON.stringify(payload)\n  }\n}];"
+      },
+      "id": "b0000011-0011-4000-8000-000000000031",
+      "name": "Gabung Embedding File",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5080,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-embed-ok",
+              "leftValue": "={{ $json._embed_ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b0000011-0011-4000-8000-000000000032",
+      "name": "IF Embeddings Lengkap?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5320,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH upserted AS (\n  INSERT INTO rag.documents (\n    drive_file_id, title, mime_type, folder_scope, allowed_roles,\n    drive_url, drive_modified_at, content_sha256, chunk_count, synced_at\n  )\n  VALUES (\n    $1, $2, $3, $4, ARRAY(SELECT jsonb_array_elements_text($5::jsonb)),\n    $6, NULLIF($7, '')::timestamptz, $8, $9::int, now()\n  )\n  ON CONFLICT (drive_file_id) DO UPDATE SET\n    title = EXCLUDED.title,\n    mime_type = EXCLUDED.mime_type,\n    folder_scope = EXCLUDED.folder_scope,\n    allowed_roles = EXCLUDED.allowed_roles,\n    drive_url = EXCLUDED.drive_url,\n    drive_modified_at = EXCLUDED.drive_modified_at,\n    content_sha256 = EXCLUDED.content_sha256,\n    chunk_count = EXCLUDED.chunk_count,\n    synced_at = now()\n  RETURNING id\n),\nupserted_chunks AS (\n  INSERT INTO rag.document_chunks (\n    document_id, drive_file_id, chunk_index, content, doc_title,\n    folder_scope, allowed_roles, drive_url, embedding, metadata\n  )\n  SELECT\n    u.id,\n    $1,\n    (c->>'chunk_index')::int,\n    c->>'content',\n    $2,\n    $4,\n    ARRAY(SELECT jsonb_array_elements_text($5::jsonb)),\n    $6,\n    (c->>'embedding')::vector,\n    COALESCE(c->'metadata', '{}'::jsonb)\n  FROM upserted u\n  CROSS JOIN jsonb_array_elements($10::jsonb) AS c\n  ON CONFLICT (document_id, chunk_index) DO UPDATE SET\n    drive_file_id = EXCLUDED.drive_file_id,\n    content = EXCLUDED.content,\n    doc_title = EXCLUDED.doc_title,\n    folder_scope = EXCLUDED.folder_scope,\n    allowed_roles = EXCLUDED.allowed_roles,\n    drive_url = EXCLUDED.drive_url,\n    embedding = EXCLUDED.embedding,\n    metadata = EXCLUDED.metadata\n  RETURNING chunk_index\n),\ntrimmed AS (\n  DELETE FROM rag.document_chunks\n  WHERE document_id IN (SELECT id FROM upserted)\n    AND chunk_index >= $9::int\n  RETURNING id\n)\nSELECT\n  (SELECT id FROM upserted) AS document_id,\n  (SELECT count(*)::int FROM upserted_chunks) AS inserted_chunks,\n  (SELECT count(*)::int FROM trimmed) AS trimmed_chunks;",
+        "options": {
+          "queryReplacement": "={{ [ $json.meta.drive_file_id, $json.meta.title, $json.meta.mime_type, $json.meta.folder_scope, $json.allowed_roles_json, $json.meta.drive_url || '', $json.meta.drive_modified_at || '', $json.content_sha256, $json.chunk_count, $json.chunks_json ] }}"
+        }
+      },
+      "id": "b0000011-0011-4000-8000-000000000033",
+      "name": "Simpan Dokumen & Chunks (PG)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        5560,
+        100
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "postgres": {
+          "id": "GANTI-ID-PG-RW",
+          "name": "VM2 Postgres produck (RW - App/Audit)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const emb = $('Gabung Embedding File').first(0, -1).json;\nconst meta = emb.meta || $('Loop Per File').first(1, -1).json || {};\nreturn [{\n  json: {\n    _sync_outcome: 'synced',\n    drive_file_id: meta.drive_file_id || '',\n    title: meta.title || '',\n    folder_scope: meta.folder_scope || '',\n    chunk_count: emb.chunk_count || 0\n  }\n}];"
+      },
+      "id": "b0000011-0011-4000-8000-000000000034",
+      "name": "Tandai File Sukses",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5800,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const meta = $('Loop Per File').first(1, -1).json || {};\nconst inp = $input.first().json || {};\nconst errMsg = inp.error?.message || inp.error || inp.message || 'Gagal memproses dokumen Drive.';\nreturn [{\n  json: {\n    _sync_outcome: 'failed',\n    drive_file_id: meta.drive_file_id || '',\n    title: meta.title || 'Unknown',\n    folder_scope: meta.folder_scope || '',\n    error: `${meta.folder_scope || '?'}/${meta.title || meta.drive_file_id || 'file'}: ${String(errMsg)}`\n  }\n}];"
+      },
+      "id": "b0000011-0011-4000-8000-000000000035",
+      "name": "Tandai File Gagal",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5800,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const diffCtx = $('Hitung Diff & Daftar Pruning').first().json;\nconst pruneRes = $('Hapus Dokumen Hilang (PG)').first().json || {};\nconst loopItems = $input.all().map(i => i.json).filter(j => j && j._sync_outcome);\nconst synced = loopItems.filter(j => j._sync_outcome === 'synced').length;\nconst failedItems = loopItems.filter(j => j._sync_outcome === 'failed');\nconst failed = failedItems.length;\nconst errors = [\n  ...failedItems.map(j => String(j.error || 'Unknown error')),\n  ...((Array.isArray(diffCtx.skipped_notes) ? diffCtx.skipped_notes : []).slice(0, 10))\n];\nreturn [{\n  json: {\n    status: failed > 0 && synced === 0 ? 'error' : 'ok',\n    scanned: Number(diffCtx.scanned || 0),\n    synced,\n    skipped: Number(diffCtx.skipped || 0),\n    deleted: Number(pruneRes.deleted_count || 0),\n    failed,\n    errors\n  }\n}];"
+      },
+      "id": "b0000011-0011-4000-8000-000000000036",
+      "name": "Ringkas Hasil Sync",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3420,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-webhook-sukses",
+              "leftValue": "={{ $('Validasi Root Folder').first().json.via_webhook }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b0000011-0011-4000-8000-000000000037",
+      "name": "IF Dari Webhook (Sukses)?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3680,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": "={{ $json.status === 'error' ? 500 : 200 }}",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "b0000011-0011-4000-8000-000000000038",
+      "name": "Balas Sync Sukses",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        3940,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all().map(i => i.json || {});\nconst errItem = items.find(j => j.error) || items[0] || {};\nconst ctx = $('Validasi Root Folder').first().json || {};\nreturn [{\n  json: {\n    via_webhook: Boolean(ctx.via_webhook),\n    status: 'error',\n    error: 'sync_upstream_failed',\n    message: String(errItem.error?.message || errItem.error || errItem.message || 'Gagal sinkronisasi Google Drive / PostgreSQL.')\n  }\n}];"
+      },
+      "id": "b0000011-0011-4000-8000-000000000039",
+      "name": "Susun Error Fatal",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2460,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-webhook-fatal",
+              "leftValue": "={{ $json.via_webhook }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b0000011-0011-4000-8000-000000000040",
+      "name": "IF Dari Webhook (Error)?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2700,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'error', error: $json.error, message: $json.message }) }}",
+        "options": {
+          "responseCode": 502,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "b0000011-0011-4000-8000-000000000041",
+      "name": "Balas Error Fatal Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        2940,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ $json.message }}"
+      },
+      "id": "b0000011-0011-4000-8000-000000000042",
+      "name": "Stop Error Fatal",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        2940,
+        580
+      ]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Siapkan Konteks Jadwal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule 7 hari": {
+      "main": [
+        [
+          {
+            "node": "Siapkan Konteks Jadwal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Sync RAG": {
+      "main": [
+        [
+          {
+            "node": "Siapkan Konteks Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Siapkan Konteks Jadwal": {
+      "main": [
+        [
+          {
+            "node": "Validasi Root Folder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Siapkan Konteks Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validasi Root Folder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validasi Root Folder": {
+      "main": [
+        [
+          {
+            "node": "IF Root Folder Ada?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Root Folder Ada?": {
+      "main": [
+        [
+          {
+            "node": "Daftar Subfolder Drive",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF Webhook Config Hilang?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Webhook Config Hilang?": {
+      "main": [
+        [
+          {
+            "node": "Balas 400 Config Hilang",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop Config Hilang",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daftar Subfolder Drive": {
+      "main": [
+        [
+          {
+            "node": "Petakan 5 Subfolder RBAC",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Susun Error Fatal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Petakan 5 Subfolder RBAC": {
+      "main": [
+        [
+          {
+            "node": "IF Ada Subfolder Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Ada Subfolder Valid?": {
+      "main": [
+        [
+          {
+            "node": "Daftar File Per Subfolder",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Hasil Tanpa Subfolder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hasil Tanpa Subfolder": {
+      "main": [
+        [
+          {
+            "node": "IF Dari Webhook (Sukses)?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daftar File Per Subfolder": {
+      "main": [
+        [
+          {
+            "node": "IF Error List File Drive?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Error List File Drive?": {
+      "main": [
+        [
+          {
+            "node": "Susun Error Fatal",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Baca Dokumen Eksisting (PG)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Baca Dokumen Eksisting (PG)": {
+      "main": [
+        [
+          {
+            "node": "Hitung Diff & Daftar Pruning",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Susun Error Fatal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hitung Diff & Daftar Pruning": {
+      "main": [
+        [
+          {
+            "node": "Hapus Dokumen Hilang (PG)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hapus Dokumen Hilang (PG)": {
+      "main": [
+        [
+          {
+            "node": "IF Ada File Di-Sync?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Susun Error Fatal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Ada File Di-Sync?": {
+      "main": [
+        [
+          {
+            "node": "Expand File Sync",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ringkas Hasil Sync",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Expand File Sync": {
+      "main": [
+        [
+          {
+            "node": "Loop Per File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Per File": {
+      "main": [
+        [
+          {
+            "node": "Ringkas Hasil Sync",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF Google Docs?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Google Docs?": {
+      "main": [
+        [
+          {
+            "node": "Export Google Doc (Drive)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Download File Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Export Google Doc (Drive)": {
+      "main": [
+        [
+          {
+            "node": "Siapkan Teks & Chunks",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tandai File Gagal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download File Drive": {
+      "main": [
+        [
+          {
+            "node": "IF PDF Binary?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tandai File Gagal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF PDF Binary?": {
+      "main": [
+        [
+          {
+            "node": "Ekstrak Teks PDF",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Baca Teks UTF-8",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ekstrak Teks PDF": {
+      "main": [
+        [
+          {
+            "node": "Siapkan Teks & Chunks",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tandai File Gagal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Baca Teks UTF-8": {
+      "main": [
+        [
+          {
+            "node": "Siapkan Teks & Chunks",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tandai File Gagal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Siapkan Teks & Chunks": {
+      "main": [
+        [
+          {
+            "node": "IF Chunks Siap?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Chunks Siap?": {
+      "main": [
+        [
+          {
+            "node": "Embed Batch (OpenAI)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tandai File Gagal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embed Batch (OpenAI)": {
+      "main": [
+        [
+          {
+            "node": "Gabung Embedding File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gabung Embedding File": {
+      "main": [
+        [
+          {
+            "node": "IF Embeddings Lengkap?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Embeddings Lengkap?": {
+      "main": [
+        [
+          {
+            "node": "Simpan Dokumen & Chunks (PG)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tandai File Gagal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simpan Dokumen & Chunks (PG)": {
+      "main": [
+        [
+          {
+            "node": "Tandai File Sukses",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tandai File Gagal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tandai File Sukses": {
+      "main": [
+        [
+          {
+            "node": "Loop Per File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tandai File Gagal": {
+      "main": [
+        [
+          {
+            "node": "Loop Per File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ringkas Hasil Sync": {
+      "main": [
+        [
+          {
+            "node": "IF Dari Webhook (Sukses)?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Dari Webhook (Sukses)?": {
+      "main": [
+        [
+          {
+            "node": "Balas Sync Sukses",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Susun Error Fatal": {
+      "main": [
+        [
+          {
+            "node": "IF Dari Webhook (Error)?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Dari Webhook (Error)?": {
+      "main": [
+        [
+          {
+            "node": "Balas Error Fatal Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop Error Fatal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Jakarta",
+    "errorWorkflow": "GANTI-ID-WF-ERROR-HANDLER"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "beesa"
+    },
+    {
+      "name": "rag"
+    },
+    {
+      "name": "gdrive"
+    }
+  ]
+}

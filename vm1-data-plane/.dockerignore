@@ -1,0 +1,17 @@
+# VM 1 plane-level Docker build context exclusions
+*.pem
+**/*.pem
+*.key
+**/*.key
+.env
+.env.*
+!.env.example
+.git/
+__pycache__/
+*.py[cod]
+.venv/
+airflow/logs/
+airflow/data/
+*.duckdb*
+tests/
+.DS_Store

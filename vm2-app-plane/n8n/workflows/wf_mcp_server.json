@@ -1,0 +1,277 @@
+{
+  "name": "Beesa · MCP Server Data (Read-Only)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## MCP Server Read-Only (`produck`)\nEnam tool: `skema_gold`, `omzet_per_kota`, `omzet_per_kanal`, `bandingkan_kota`, `top_produk`, `cek_freshness`.\nSemua `Postgres Tool` memakai credential **read-only** (`role_readonly_mart`: hanya SELECT di schema `mart.*` dan `app.freshness`), sehingga agent tidak bisa mengubah data walau prompt menyuruh.\nEndpoint internal container: `http://127.0.0.1:5678/mcp/sales-data` (`headerAuth`: `X-Webhook-Secret` / `GANTI-ID-WEBHOOK-SECRET`).",
+        "height": 170,
+        "width": 640
+      },
+      "id": "20000002-0002-4000-8000-000000000000",
+      "name": "Catatan MCP Server",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        160,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "path": "sales-data",
+        "authentication": "headerAuth",
+        "options": {}
+      },
+      "id": "20000002-0002-4000-8000-000000000001",
+      "name": "MCP Server Data",
+      "type": "@n8n/n8n-nodes-langchain.mcpTrigger",
+      "typeVersion": 2,
+      "position": [
+        680,
+        280
+      ],
+      "webhookId": "20000002-0002-4000-8000-000000000201",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GANTI-ID-WEBHOOK-SECRET",
+          "name": "Shared Webhook Secret (X-Webhook-Secret)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Daftar tabel Gold dan kolomnya (nama, tipe data) di schema mart. Panggil dulu bila ragu kolom apa yang tersedia. Tanpa parameter.",
+        "operation": "executeQuery",
+        "query": "SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'mart' ORDER BY table_name, ordinal_position",
+        "options": {}
+      },
+      "id": "20000002-0002-4000-8000-000000000002",
+      "name": "skema_gold",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.6,
+      "position": [
+        160,
+        540
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "GANTI-ID-PG-RO",
+          "name": "VM2 Postgres produck (RO - role_readonly_mart)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Total omzet (rupiah) dan unit terjual per kota pada rentang tanggal (inklusif), diurutkan dari terbesar. Parameter: dari, sampai (YYYY-MM-DD).",
+        "operation": "executeQuery",
+        "query": "SELECT kota, sum(omzet)::float8 AS omzet, sum(unit)::int AS unit FROM mart.gold_omzet_harian WHERE tanggal BETWEEN $1::date AND $2::date GROUP BY kota ORDER BY omzet DESC",
+        "options": {
+          "queryReplacement": "={{ [ $fromAI('dari', 'Tanggal awal format YYYY-MM-DD', 'string'), $fromAI('sampai', 'Tanggal akhir format YYYY-MM-DD', 'string') ] }}"
+        }
+      },
+      "id": "20000002-0002-4000-8000-000000000003",
+      "name": "omzet_per_kota",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.6,
+      "position": [
+        420,
+        540
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "GANTI-ID-PG-RO",
+          "name": "VM2 Postgres produck (RO - role_readonly_mart)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Bandingkan omzet tiap kota antara periode A dan periode B (inklusif) beserta perubahan persen rata-rata harian (B terhadap A, negatif = turun), urut dari penurunan terbesar. Parameter: dari_a, sampai_a, dari_b, sampai_b (YYYY-MM-DD).",
+        "operation": "executeQuery",
+        "query": "WITH a AS (SELECT kota, sum(omzet) AS omzet, count(DISTINCT tanggal) AS hari FROM mart.gold_omzet_harian WHERE tanggal BETWEEN $1::date AND $2::date GROUP BY kota), b AS (SELECT kota, sum(omzet) AS omzet, count(DISTINCT tanggal) AS hari FROM mart.gold_omzet_harian WHERE tanggal BETWEEN $3::date AND $4::date GROUP BY kota) SELECT coalesce(a.kota, b.kota) AS kota, a.omzet::float8 AS omzet_a, b.omzet::float8 AS omzet_b, round(((b.omzet / b.hari) / NULLIF(a.omzet / a.hari, 0) - 1) * 100, 1)::float8 AS perubahan_persen_rata_harian FROM a FULL JOIN b ON a.kota = b.kota ORDER BY perubahan_persen_rata_harian",
+        "options": {
+          "queryReplacement": "={{ [ $fromAI('dari_a', 'Awal periode A (pembanding) YYYY-MM-DD', 'string'), $fromAI('sampai_a', 'Akhir periode A YYYY-MM-DD', 'string'), $fromAI('dari_b', 'Awal periode B (yang dinilai) YYYY-MM-DD', 'string'), $fromAI('sampai_b', 'Akhir periode B YYYY-MM-DD', 'string') ] }}"
+        }
+      },
+      "id": "20000002-0002-4000-8000-000000000004",
+      "name": "bandingkan_kota",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.6,
+      "position": [
+        680,
+        540
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "GANTI-ID-PG-RO",
+          "name": "VM2 Postgres produck (RO - role_readonly_mart)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Lima produk dengan omzet terbesar pada rentang tanggal, boleh dibatasi satu kota. Parameter: dari, sampai (YYYY-MM-DD), kota (nama baku seperti Jakarta; isi string kosong untuk semua kota).",
+        "operation": "executeQuery",
+        "query": "SELECT produk, sum(omzet)::float8 AS omzet, sum(unit)::int AS unit FROM mart.gold_omzet_harian WHERE tanggal BETWEEN $1::date AND $2::date AND ($3 = '' OR kota = $3) GROUP BY produk ORDER BY omzet DESC LIMIT 5",
+        "options": {
+          "queryReplacement": "={{ [ $fromAI('dari', 'Tanggal awal YYYY-MM-DD', 'string'), $fromAI('sampai', 'Tanggal akhir YYYY-MM-DD', 'string'), $fromAI('kota', 'Nama kota baku, string kosong untuk semua kota', 'string') ] }}"
+        }
+      },
+      "id": "20000002-0002-4000-8000-000000000005",
+      "name": "top_produk",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.6,
+      "position": [
+        940,
+        540
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "GANTI-ID-PG-RO",
+          "name": "VM2 Postgres produck (RO - role_readonly_mart)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Status kesegaran data tiap tabel beserta tanggal hari ini (tanggal_hari_ini_wib) dan waktu muat terakhir dalam WIB (last_loaded_wib), last_data_date, batas umur (jam), dan status DQ. Tanpa parameter.",
+        "operation": "executeQuery",
+        "query": "SELECT tabel,\n  to_char(last_loaded_at AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD HH24:MI:SS') || ' WIB' AS last_loaded_wib,\n  last_loaded_at,\n  last_data_date::text AS last_data_date,\n  to_char(now() AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD') AS tanggal_hari_ini_wib,\n  max_age_hours, dq_status,\n  round((extract(epoch FROM now() - last_loaded_at) / 3600)::numeric, 1)::float8 AS umur_jam\nFROM app.freshness ORDER BY tabel",
+        "options": {}
+      },
+      "id": "20000002-0002-4000-8000-000000000006",
+      "name": "cek_freshness",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.6,
+      "position": [
+        1200,
+        540
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "GANTI-ID-PG-RO",
+          "name": "VM2 Postgres produck (RO - role_readonly_mart)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "descriptionType": "manual",
+        "toolDescription": "Total omzet (rupiah), unit terjual, jumlah transaksi, dan kontribusi persen per kanal penjualan (toko, marketplace, web) pada rentang tanggal, boleh dibatasi satu kota. Parameter: dari, sampai (YYYY-MM-DD), kota (nama baku seperti Jakarta; isi string kosong untuk semua kota).",
+        "operation": "executeQuery",
+        "query": "WITH scoped AS (SELECT kanal, SUM(total_transaksi)::bigint AS total_transaksi, SUM(unit)::int AS unit, SUM(omzet)::float8 AS omzet FROM mart.gold_omzet_kanal_harian WHERE tanggal BETWEEN $1::date AND $2::date AND ($3 = '' OR kota = $3) GROUP BY kanal), tot AS (SELECT NULLIF(SUM(omzet), 0.0) AS grand FROM scoped) SELECT s.kanal, s.total_transaksi, s.unit, s.omzet, ROUND(((s.omzet / t.grand) * 100)::numeric, 2)::float8 AS kontribusi_persen FROM scoped s CROSS JOIN tot t ORDER BY s.omzet DESC",
+        "options": {
+          "queryReplacement": "={{ [ $fromAI('dari', 'Tanggal awal YYYY-MM-DD', 'string'), $fromAI('sampai', 'Tanggal akhir YYYY-MM-DD', 'string'), $fromAI('kota', 'Nama kota baku, string kosong untuk semua kota', 'string') ] }}"
+        }
+      },
+      "id": "20000002-0002-4000-8000-000000000007",
+      "name": "omzet_per_kanal",
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.6,
+      "position": [
+        1460,
+        540
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "GANTI-ID-PG-RO",
+          "name": "VM2 Postgres produck (RO - role_readonly_mart)"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "skema_gold": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Data",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "omzet_per_kota": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Data",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "omzet_per_kanal": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Data",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "bandingkan_kota": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Data",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "top_produk": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Data",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "cek_freshness": {
+      "ai_tool": [
+        [
+          {
+            "node": "MCP Server Data",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Jakarta",
+    "errorWorkflow": "GANTI-ID-WF-ERROR-HANDLER"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "beesa"
+    },
+    {
+      "name": "mcp"
+    },
+    {
+      "name": "readonly"
+    }
+  ]
+}

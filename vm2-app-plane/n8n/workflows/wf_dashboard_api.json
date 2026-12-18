@@ -1,0 +1,359 @@
+{
+  "name": "Beesa · Dashboard API (Freshness, Audit, Demo Basi)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Endpoint Dashboard API (`produck`)\nSemua endpoint dilindungi `headerAuth` (`X-Webhook-Secret` / `GANTI-ID-WEBHOOK-SECRET`).\n- `GET /webhook/sales-freshness`: status kesegaran semua tabel di `app.freshness` dengan `umur_jam` & `basi` (RO).\n- `GET /webhook/sales-audit`: 20 log pertanyaan terakhir dari `app.audit_query` (RW).\n- `POST /webhook/sales-demo-basi`: body `{\"jam\": 48}` membuat `gold_omzet_harian` seolah basi 48 jam lalu (`{\"jam\": 0}` untuk memulihkan) (RW).",
+        "height": 180,
+        "width": 660
+      },
+      "id": "60000006-0006-4000-8000-000000000000",
+      "name": "Catatan Dashboard API",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        160,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "sales-freshness",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "60000006-0006-4000-8000-000000000001",
+      "name": "GET Freshness",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        160,
+        280
+      ],
+      "webhookId": "60000006-0006-4000-8000-000000000601",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GANTI-ID-WEBHOOK-SECRET",
+          "name": "Shared Webhook Secret (X-Webhook-Secret)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT tabel, last_loaded_at, last_data_date::text AS last_data_date, max_age_hours, row_count, dq_status,\n  round((extract(epoch FROM now() - last_loaded_at) / 3600)::numeric, 1)::float8 AS umur_jam,\n  (now() - last_loaded_at > make_interval(hours => max_age_hours)) AS basi\nFROM app.freshness ORDER BY tabel",
+        "options": {}
+      },
+      "id": "60000006-0006-4000-8000-000000000002",
+      "name": "Baca Freshness",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        440,
+        280
+      ],
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "postgres": {
+          "id": "GANTI-ID-PG-RO",
+          "name": "VM2 Postgres produck (RO - role_readonly_mart)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "allIncomingItems",
+        "options": {}
+      },
+      "id": "60000006-0006-4000-8000-000000000003",
+      "name": "Balas Freshness",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        720,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "sales-audit",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "60000006-0006-4000-8000-000000000004",
+      "name": "GET Audit",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        160,
+        500
+      ],
+      "webhookId": "60000006-0006-4000-8000-000000000602",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GANTI-ID-WEBHOOK-SECRET",
+          "name": "Shared Webhook Secret (X-Webhook-Secret)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, waktu, kanal, pertanyaan, status, jawaban, query_dipakai, chart_url, user_role, used_rag FROM app.audit_query ORDER BY id DESC LIMIT 20",
+        "options": {}
+      },
+      "id": "60000006-0006-4000-8000-000000000005",
+      "name": "Baca Audit",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        440,
+        500
+      ],
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "postgres": {
+          "id": "GANTI-ID-PG-RW",
+          "name": "VM2 Postgres produck (RW - App/Audit)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "allIncomingItems",
+        "options": {}
+      },
+      "id": "60000006-0006-4000-8000-000000000006",
+      "name": "Balas Audit",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        720,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "sales-demo-basi",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "60000006-0006-4000-8000-000000000007",
+      "name": "POST Demo Basi",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        160,
+        720
+      ],
+      "webhookId": "60000006-0006-4000-8000-000000000603",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GANTI-ID-WEBHOOK-SECRET",
+          "name": "Shared Webhook Secret (X-Webhook-Secret)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE app.freshness SET last_loaded_at = now() - make_interval(hours => $1::int) WHERE tabel IN ('gold_omzet_harian', 'mart.gold_omzet_harian') RETURNING tabel, last_loaded_at, max_age_hours, dq_status",
+        "options": {
+          "queryReplacement": "={{ [ Number.isFinite(Number($json.body?.jam)) ? Math.max(0, Math.trunc(Number($json.body.jam))) : 48 ] }}"
+        }
+      },
+      "id": "60000006-0006-4000-8000-000000000008",
+      "name": "Basikan Gold",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        440,
+        720
+      ],
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "postgres": {
+          "id": "GANTI-ID-PG-RW",
+          "name": "VM2 Postgres produck (RW - App/Audit)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "60000006-0006-4000-8000-000000000009",
+      "name": "Balas Demo",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        720,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: 'database_error', message: $json.error?.message || $json.message || 'Gagal mengakses database mart.' }) }}",
+        "options": {
+          "responseCode": 503,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "60000006-0006-4000-8000-000000000010",
+      "name": "Balas Error DB",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        720,
+        920
+      ]
+    }
+  ],
+  "connections": {
+    "GET Freshness": {
+      "main": [
+        [
+          {
+            "node": "Baca Freshness",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Baca Freshness": {
+      "main": [
+        [
+          {
+            "node": "Balas Freshness",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Balas Error DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET Audit": {
+      "main": [
+        [
+          {
+            "node": "Baca Audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Baca Audit": {
+      "main": [
+        [
+          {
+            "node": "Balas Audit",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Balas Error DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST Demo Basi": {
+      "main": [
+        [
+          {
+            "node": "Basikan Gold",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Basikan Gold": {
+      "main": [
+        [
+          {
+            "node": "Balas Demo",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Balas Error DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Jakarta",
+    "errorWorkflow": "GANTI-ID-WF-ERROR-HANDLER"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "beesa"
+    },
+    {
+      "name": "dashboard"
+    },
+    {
+      "name": "api"
+    }
+  ]
+}

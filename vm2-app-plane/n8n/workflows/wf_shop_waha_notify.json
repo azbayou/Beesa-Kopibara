@@ -1,0 +1,251 @@
+{
+  "name": "Kopibara · WhatsApp Customer Notifier (WAHA)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Kopibara -> WAHA WhatsApp Customer Notifier\nDipicu oleh FastAPI (`shop_service.py` / `store_service.py`) via `POST /webhook/shop-waha-notify` (`headerAuth`: `X-Webhook-Secret` / `GANTI-ID-WEBHOOK-SECRET`).\nFokus customer-only (`order_paid`, `order_status_updated`); payload `stock_low` diabaikan aman (`valid: false`) karena dialihkan ke Telegram internal.\nMemanggil `POST {{ $env.WAHA_API_URL || 'http://waha:3000' }}/api/sendText` dengan Header Auth `GANTI-ID-WAHA-APIKEY` (`X-Api-Key`).",
+        "height": 180,
+        "width": 660
+      },
+      "id": "80000008-0008-4000-8000-000000000000",
+      "name": "Catatan WAHA Shop",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        160,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "shop-waha-notify",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "80000008-0008-4000-8000-000000000001",
+      "name": "Webhook Kopibara WAHA",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        160,
+        300
+      ],
+      "webhookId": "80000008-0008-4000-8000-000000000801",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GANTI-ID-WEBHOOK-SECRET",
+          "name": "Shared Webhook Secret (X-Webhook-Secret)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || {};\nconst rawPhone = String(body.phone || '').replace(/[^0-9]/g, '');\nconst phone = rawPhone.startsWith('0') ? '62' + rawPhone.slice(1) : rawPhone;\nconst event = String(body.event || 'order_paid').trim();\nlet session = 'default';\nlet wahaUrl = 'http://waha:3000';\ntry {\n  session = String(body.session || ($env.WAHA_SESSION || 'default')).trim() || 'default';\n  wahaUrl = String($env.WAHA_API_URL || 'http://waha:3000').trim() || 'http://waha:3000';\n} catch (_) {\n  session = String(body.session || 'default').trim() || 'default';\n}\nconst baseUrl = wahaUrl.replace(/\\/+$/, '');\n\nconst isCustomerEvent = event === 'order_paid' || event === 'order_status_updated';\nif (!isCustomerEvent) {\n  return [{\n    json: {\n      valid: false,\n      ignored_reason: event === 'stock_low' ? 'stock_low_internal_only' : 'unsupported_event',\n      chatId: '',\n      session,\n      text: '',\n      sendUrl: `${baseUrl}/api/sendText`,\n      event,\n      order_id: body.order_id || null\n    }\n  }];\n}\n\nlet text = String(body.text || '').trim();\nif (!text) {\n  if (event === 'order_status_updated') {\n    text = `*Kopibara — Update Pesanan*\\nOrder: *${body.order_id || '-'}*\\nStatus: *${body.order_status || 'SHIPPED'}*\\nProduk: ${body.summary || 'Pesanan Kopibara Anda'}\\nTerima kasih sudah berbelanja di Kopibara.`;\n  } else {\n    text = `*Kopibara — Konfirmasi Pembayaran*\\nHai *${body.buyer_name || 'Pelanggan Kopibara'}*, pesanan *${body.order_id || '-'}* (${body.payment_method || 'SALDO_KOPIBARA'}) telah diterima!\\nTotal: *${body.total_formatted || '-'}*\\nDetail: ${body.summary || '-'}\\n_(Konfirmasi resmi Kopibara — pesanan Anda sedang disiapkan oleh cabang terkait.)_`;\n  }\n}\n\nreturn [{\n  json: {\n    valid: Boolean(phone),\n    ignored_reason: null,\n    chatId: phone ? `${phone}@c.us` : '',\n    session,\n    text,\n    sendUrl: `${baseUrl}/api/sendText`,\n    event,\n    order_id: body.order_id || null\n  }\n}];"
+      },
+      "id": "80000008-0008-4000-8000-000000000002",
+      "name": "Format Pesan WAHA",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-phone-valid",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "80000008-0008-4000-8000-000000000003",
+      "name": "Nomor WA Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        680,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.sendUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ session: $json.session, chatId: $json.chatId, text: $json.text }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "80000008-0008-4000-8000-000000000004",
+      "name": "Kirim WAHA sendText",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        940,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GANTI-ID-WAHA-APIKEY",
+          "name": "WAHA API Key (X-Api-Key)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'sent', sent: true, event: $('Format Pesan WAHA').first().json.event, chatId: $('Format Pesan WAHA').first().json.chatId, order_id: $('Format Pesan WAHA').first().json.order_id }) }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "80000008-0008-4000-8000-000000000005",
+      "name": "Balas Sukses WAHA",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1200,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $('Format Pesan WAHA').first().json.ignored_reason ? JSON.stringify({ status: 'ignored', sent: false, event: $('Format Pesan WAHA').first().json.event, reason: $('Format Pesan WAHA').first().json.ignored_reason, message: 'Event internal (non-customer) diabaikan aman oleh WAHA customer notifier.' }) : JSON.stringify({ error: 'waha_delivery_failed', sent: false, message: $json.error?.message || $json.message || 'Nomor WA kosong atau WAHA gagal merespons.' }) }}",
+        "options": {
+          "responseCode": "={{ $('Format Pesan WAHA').first().json.ignored_reason ? 200 : ($('Format Pesan WAHA').first().json.valid ? 502 : 400) }}",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "80000008-0008-4000-8000-000000000006",
+      "name": "Balas Gagal WAHA",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1200,
+        380
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook Kopibara WAHA": {
+      "main": [
+        [
+          {
+            "node": "Format Pesan WAHA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Pesan WAHA": {
+      "main": [
+        [
+          {
+            "node": "Nomor WA Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Nomor WA Valid?": {
+      "main": [
+        [
+          {
+            "node": "Kirim WAHA sendText",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Balas Gagal WAHA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Kirim WAHA sendText": {
+      "main": [
+        [
+          {
+            "node": "Balas Sukses WAHA",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Balas Gagal WAHA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Jakarta",
+    "errorWorkflow": "GANTI-ID-WF-ERROR-HANDLER"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "kopibara"
+    },
+    {
+      "name": "waha"
+    }
+  ]
+}

@@ -1,0 +1,424 @@
+{
+  "name": "Beesa · Tanya Suara (STT + Agent + TTS)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Tanya & Jawab Suara\n`POST /webhook/tanya-suara` (`headerAuth`: `X-Webhook-Secret`) multipart/form-data dengan field file `suara` (`.ogg`/`.mp3`/`.wav`) dan field opsional `session_id`.\n1. Normalisasi metadata audio (`.oga`/octet-stream/tanpa ekstensi → `.ogg` + `audio/ogg`), lalu transkrip via OpenAI `/v1/audio/transcriptions` (`gpt-transcribe`, `language: id`).\n2. Kirim ke `POST http://127.0.0.1:5678/webhook/tanya-data` (`headerAuth`, `kanal: 'suara'`, meneruskan `session_id` bila ada untuk berbagi memori Postgres Chat Memory).\n3. Sintesis suara via OpenAI `/v1/audio/speech` (`gpt-4o-mini-tts`, `voice: alloy`, `response_format: opus`).\n4. Balas JSON lengkap dengan teks, periode, `session_id`, `chart_url`, `query_dipakai`, dan `audio_base64`.",
+        "height": 195,
+        "width": 680
+      },
+      "id": "50000005-0005-4000-8000-000000000000",
+      "name": "Catatan Tanya Suara",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        160,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "tanya-suara",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "50000005-0005-4000-8000-000000000001",
+      "name": "Terima Suara",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        160,
+        300
+      ],
+      "webhookId": "50000005-0005-4000-8000-000000000501",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GANTI-ID-WEBHOOK-SECRET",
+          "name": "Shared Webhook Secret (X-Webhook-Secret)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first();\nconst orig = (item.binary && item.binary.suara) || null;\nif (!orig) {\n  return [{ json: { ...item.json, _audio_valid: false } }];\n}\nconst extMimeMap = {\n  ogg: 'audio/ogg',\n  mp3: 'audio/mpeg',\n  wav: 'audio/wav',\n  m4a: 'audio/mp4',\n  mp4: 'audio/mp4',\n  mpeg: 'audio/mpeg',\n  mpga: 'audio/mpeg',\n  webm: 'audio/webm',\n  flac: 'audio/flac'\n};\nconst rawName = String(orig.fileName || 'voice.ogg').trim();\nconst match = rawName.match(/\\.([a-z0-9]+)$/i);\nconst rawExt = match ? match[1].toLowerCase() : '';\nconst isGenericOrOga = !rawExt || rawExt === 'oga' || rawExt === 'ogg' || !extMimeMap[rawExt] || orig.mimeType === 'application/octet-stream' || orig.mimeType === 'audio/oga' || orig.mimeType === 'audio/opus';\nconst targetExt = isGenericOrOga ? 'ogg' : rawExt;\nconst baseName = rawName.replace(/\\.[^.]+$/, '') || 'voice';\nconst fileName = `${baseName}.${targetExt}`;\nconst mimeType = isGenericOrOga ? 'audio/ogg' : (orig.mimeType && orig.mimeType !== 'application/octet-stream' ? orig.mimeType : extMimeMap[targetExt]);\nconst buf = await this.helpers.getBinaryDataBuffer(0, 'suara');\nconst normalized = await this.helpers.prepareBinaryData(buf, fileName, mimeType);\nnormalized.fileName = fileName;\nnormalized.fileExtension = targetExt;\nnormalized.mimeType = mimeType;\nreturn [{\n  json: { ...item.json, _audio_valid: true },\n  binary: {\n    ...item.binary,\n    suara: normalized\n  }\n}];"
+      },
+      "id": "50000005-0005-4000-8000-000000000007",
+      "name": "Normalisasi Audio Masuk",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        340,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-suara-ada",
+              "leftValue": "={{ $json._audio_valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "50000005-0005-4000-8000-000000000008",
+      "name": "Suara Ada?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        520,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/audio/transcriptions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "suara"
+            },
+            {
+              "name": "model",
+              "value": "gpt-transcribe"
+            },
+            {
+              "name": "language",
+              "value": "id"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "50000005-0005-4000-8000-000000000002",
+      "name": "Transkrip Suara",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        720,
+        240
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "openAiApi": {
+          "id": "GANTI-ID-OPENAI",
+          "name": "OpenAI API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:5678/webhook/tanya-data",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ pertanyaan: $('Transkrip Suara').first().json.text, kanal: 'suara', ...($('Terima Suara').first().json.body?.session_id ? { session_id: String($('Terima Suara').first().json.body.session_id).trim() } : {}), ...($('Terima Suara').first().json.body?.user_role ? { user_role: String($('Terima Suara').first().json.body.user_role).trim() } : {}), ...($('Terima Suara').first().json.body?.branch_id ? { branch_id: String($('Terima Suara').first().json.body.branch_id).trim() } : {}) }) }}",
+        "options": {
+          "timeout": 150000
+        }
+      },
+      "id": "50000005-0005-4000-8000-000000000003",
+      "name": "Tanya Agent",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        960,
+        240
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GANTI-ID-WEBHOOK-SECRET",
+          "name": "Shared Webhook Secret (X-Webhook-Secret)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/audio/speech",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'gpt-4o-mini-tts', voice: 'alloy', response_format: 'opus', instructions: 'Bicara tenang dan jelas dalam bahasa Indonesia, seperti analis yang melaporkan angka.', input: String($json.jawaban || '').slice(0, 700) }) }}",
+        "options": {
+          "timeout": 120000,
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "audio"
+            }
+          }
+        }
+      },
+      "id": "50000005-0005-4000-8000-000000000004",
+      "name": "Jawaban ke Suara",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1200,
+        240
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "openAiApi": {
+          "id": "GANTI-ID-OPENAI",
+          "name": "OpenAI API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const buf = await this.helpers.getBinaryDataBuffer(0, 'audio');\nconst t = $('Tanya Agent').first().json;\nconst s = $('Transkrip Suara').first().json;\nreturn [{ json: { pertanyaan_terbaca: s.text || '', status: t.status || '', session_id: t.session_id || null, jawaban: t.jawaban || '', periode: t.periode || '', chart_url: t.chart_url || null, query_dipakai: t.query_dipakai || [],\n  audio_mime: 'audio/ogg', audio_bytes: buf.length, audio_base64: buf.toString('base64') } }];"
+      },
+      "id": "50000005-0005-4000-8000-000000000005",
+      "name": "Susun Respons Suara",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "50000005-0005-4000-8000-000000000006",
+      "name": "Balas Suara",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1680,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'error', error: 'validation_error', message: \"Field multipart file 'suara' wajib diisi.\" }) }}",
+        "options": {
+          "responseCode": 400,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "50000005-0005-4000-8000-000000000009",
+      "name": "Balas Input Tidak Valid",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        720,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'error', error: 'voice_pipeline_failed', message: $json.error?.message || $json.message || 'Gagal memproses pertanyaan suara.' }) }}",
+        "options": {
+          "responseCode": 502,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "50000005-0005-4000-8000-000000000010",
+      "name": "Balas Error Suara",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1440,
+        480
+      ]
+    }
+  ],
+  "connections": {
+    "Terima Suara": {
+      "main": [
+        [
+          {
+            "node": "Normalisasi Audio Masuk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalisasi Audio Masuk": {
+      "main": [
+        [
+          {
+            "node": "Suara Ada?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Suara Ada?": {
+      "main": [
+        [
+          {
+            "node": "Transkrip Suara",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Balas Input Tidak Valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transkrip Suara": {
+      "main": [
+        [
+          {
+            "node": "Tanya Agent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Balas Error Suara",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tanya Agent": {
+      "main": [
+        [
+          {
+            "node": "Jawaban ke Suara",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Balas Error Suara",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Jawaban ke Suara": {
+      "main": [
+        [
+          {
+            "node": "Susun Respons Suara",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Balas Error Suara",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Susun Respons Suara": {
+      "main": [
+        [
+          {
+            "node": "Balas Suara",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Jakarta",
+    "errorWorkflow": "GANTI-ID-WF-ERROR-HANDLER"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "beesa"
+    },
+    {
+      "name": "voice"
+    },
+    {
+      "name": "tanya-suara"
+    }
+  ]
+}

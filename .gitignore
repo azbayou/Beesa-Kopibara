@@ -1,0 +1,59 @@
+# Environment & secrets (keep .env.example tracked)
+.env
+.env.*
+!.env.example
+*.pem
+**/*.pem
+*.key
+**/*.key
+vm1-data-plane/docker-compose.local.yml
+vm2-app-plane/docker-compose.local.yml
+vm2-app-plane/caddy/Caddyfile.local
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node / Frontend
+node_modules/
+dist/
+build/
+.vite/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Airflow runtime artifacts
+vm1-data-plane/airflow/logs/
+vm1-data-plane/airflow/plugins/
+vm1-data-plane/airflow/data/
+airflow.db
+airflow-webserver.pid
+medallion_data/
+*.duckdb
+*.duckdb.wal
+
+# Local container data directories (if bind-mounted in dev)
+pgdata/
+caddy_data/
+caddy_config/
+n8n_data/
+uptime_kuma_data/
+*.sqlite
+*.sqlite3
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

@@ -1,0 +1,481 @@
+{
+  "name": "Mock 3PL · Simulasi Jasa Kirim Eksternal",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Mock Jasa Kirim Eksternal (3PL)\n`POST /webhook/mock-logistic` (`headerAuth`: `X-Webhook-Secret` / `GANTI-ID-WEBHOOK-SECRET`).\nSimulasi pengiriman pihak ketiga (`JNE Regular`, `SiCepat REG`, `AnterAja Reguler`) saat merchant menyerahkan paket (`SHIPPED`):\n1. Validasi payload + generate nomor resi unik -> langsung balas **`202 Accepted`** agar UI tidak menunggu.\n2. Lanjut asinkron lewat `HTTP Request` ke `POST http://fastapi:8000/api/v1/logistics/webhook` (`X-Webhook-Secret`):\n   `PICKUP` -> **Wait** (`15s` default) -> `IN_TRANSIT` -> **Wait** (`15s` default) -> `DELIVERED`.\n3. Seluruh error branch `HTTP Request` dicatat rapi di `Catat Error Callback`.",
+        "height": 200,
+        "width": 900
+      },
+      "id": "50000005-0005-4000-8000-000000000000",
+      "name": "Catatan Mock Jasa Kirim",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        140,
+        -10
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "mock-logistic",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "50000005-0005-4000-8000-000000000001",
+      "name": "Terima Permintaan Kirim",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        140,
+        260
+      ],
+      "webhookId": "50000005-0005-4000-8000-000000000501",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GANTI-ID-WEBHOOK-SECRET",
+          "name": "Shared Webhook Secret (X-Webhook-Secret)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "mock-3pl-validation",
+              "name": "result",
+              "value": "={{ (() => {\n  const body = ($('Terima Permintaan Kirim').first().json && $('Terima Permintaan Kirim').first().json.body) || {};\n  const REQUIRED_SCHEMA = {\n    type: 'object',\n    properties: {\n      order_id: { type: 'string', minLength: 3, maxLength: 80, description: 'ID pesanan merchant' },\n      courier_code: { type: 'string', enum: ['JNE', 'SICEPAT', 'ANTERAJA'], description: 'Kode jasa kirim eksternal (default JNE)' },\n      origin_city: { type: 'string', description: 'Kota asal cabang merchant' },\n      destination_city: { type: 'string', description: 'Kota tujuan penerima' },\n      destination_address: { type: 'string', description: 'Alamat lengkap penerima' },\n      merchant_name: { type: 'string', description: 'Nama cabang pengirim' },\n      recipient_name: { type: 'string', description: 'Nama penerima paket' },\n      wait_seconds: { type: 'integer', minimum: 1, maximum: 600, description: 'Jeda simulasi per tahap dalam detik (default 15)' }\n    },\n    required: ['order_id'],\n    additionalProperties: true\n  };\n  const details = {};\n  const errors = [];\n  if (typeof body !== 'object' || body === null || Array.isArray(body)) {\n    details.body = 'Body permintaan harus berupa objek JSON.';\n    errors.push('body: ' + details.body);\n  }\n  const orderId = typeof body?.order_id === 'string' ? body.order_id.trim() : '';\n  if (!orderId || orderId.length < 3 || orderId.length > 80) {\n    details.order_id = 'order_id wajib diisi (3-80 karakter).';\n    errors.push('order_id: ' + details.order_id);\n  }\n  const CARRIERS = {\n    JNE: { code: 'JNE', name: 'JNE Regular', prefix: 'JNE' },\n    SICEPAT: { code: 'SICEPAT', name: 'SiCepat REG', prefix: 'SCP' },\n    ANTERAJA: { code: 'ANTERAJA', name: 'AnterAja Reguler', prefix: 'ANT' }\n  };\n  const courierKey = typeof body?.courier_code === 'string' ? body.courier_code.trim().toUpperCase() : 'JNE';\n  const carrier = CARRIERS[courierKey] || CARRIERS.JNE;\n  const originCity = (typeof body?.origin_city === 'string' ? body.origin_city.trim() : '') || 'Jakarta';\n  const destinationCity = (typeof body?.destination_city === 'string' ? body.destination_city.trim() : '') || originCity;\n  const destinationAddress = (typeof body?.destination_address === 'string' ? body.destination_address.trim() : '');\n  const merchantName = (typeof body?.merchant_name === 'string' ? body.merchant_name.trim() : '') || ('Kopibara ' + originCity);\n  const recipientName = (typeof body?.recipient_name === 'string' ? body.recipient_name.trim() : '') || 'Penerima';\n  const cityCodes = { jakarta: 'JKT', bandung: 'BDG', surabaya: 'SBY', medan: 'MDN', makassar: 'MKS' };\n  const cityCode = cityCodes[originCity.toLowerCase()] || originCity.replace(/[^a-zA-Z]/g, '').slice(0, 3).toUpperCase() || 'IDN';\n  const datePart = $now.setZone('Asia/Jakarta').toFormat('yyyyMMdd');\n  const randPart = Math.random().toString(36).slice(2, 8).toUpperCase().padEnd(6, 'X');\n  const providedResi = typeof body?.tracking_number === 'string' ? body.tracking_number.trim() : '';\n  const trackingNumber = providedResi || `${carrier.prefix}-${cityCode}-${datePart}-${randPart}`;\n  const waitInput = Number(body?.wait_seconds);\n  const waitSeconds = Number.isFinite(waitInput) && waitInput >= 1 ? Math.min(600, Math.round(waitInput)) : 15;\n  const requestedCallback = typeof body?.callback_url === 'string' ? body.callback_url.trim() : '';\n  const isSafeCallback = /^https?:\\/\\/(?:fastapi(?::\\d+)?|127\\.0\\.0\\.1(?::\\d+)?|[a-z0-9.-]+)\\/api\\/v1\\/logistics\\/webhook$/i.test(requestedCallback);\n  const callbackUrl = isSafeCallback ? requestedCallback : 'http://fastapi:8000/api/v1/logistics/webhook';\n  return {\n    valid: errors.length === 0,\n    validationError: errors.length ? ('Input tidak valid: ' + errors.join('; ')) : null,\n    details,\n    requiredSchema: REQUIRED_SCHEMA,\n    order_id: orderId,\n    tracking_number: trackingNumber,\n    courier_code: carrier.code,\n    courier_name: carrier.name,\n    merchant_name: merchantName,\n    origin_city: originCity,\n    destination_city: destinationCity,\n    destination_address: destinationAddress,\n    recipient_name: recipientName,\n    wait_seconds: waitSeconds,\n    callback_url: callbackUrl\n  };\n})() }}",
+              "type": "object"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "id": "50000005-0005-4000-8000-000000000002",
+      "name": "Validasi & Generate Resi",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        380,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-logistic-valid",
+              "leftValue": "={{ $('Validasi & Generate Resi').first().json.result.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "50000005-0005-4000-8000-000000000003",
+      "name": "Input Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        620,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({\n  error: 'validation_error',\n  message: $('Validasi & Generate Resi').first().json.result.validationError,\n  details: $('Validasi & Generate Resi').first().json.result.details,\n  request_schema: $('Validasi & Generate Resi').first().json.result.requiredSchema\n}) }}",
+        "options": {
+          "responseCode": 400,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "50000005-0005-4000-8000-000000000004",
+      "name": "Balas 400 Validasi",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        880,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({\n  accepted: true,\n  order_id: $('Validasi & Generate Resi').first().json.result.order_id,\n  tracking_number: $('Validasi & Generate Resi').first().json.result.tracking_number,\n  courier_code: $('Validasi & Generate Resi').first().json.result.courier_code,\n  courier_name: $('Validasi & Generate Resi').first().json.result.courier_name,\n  status: 'PICKUP',\n  wait_seconds: $('Validasi & Generate Resi').first().json.result.wait_seconds\n}) }}",
+        "options": {
+          "responseCode": 202,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "50000005-0005-4000-8000-000000000005",
+      "name": "Balas 202 Diterima",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        880,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Validasi & Generate Resi').first().json.result.callback_url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  order_id: $('Validasi & Generate Resi').first().json.result.order_id,\n  tracking_number: $('Validasi & Generate Resi').first().json.result.tracking_number,\n  courier_code: $('Validasi & Generate Resi').first().json.result.courier_code,\n  courier_name: $('Validasi & Generate Resi').first().json.result.courier_name,\n  status: 'PICKUP',\n  location: `Gerai ${$('Validasi & Generate Resi').first().json.result.merchant_name} (${$('Validasi & Generate Resi').first().json.result.origin_city})`,\n  note: `Paket telah diserahkan oleh ${$('Validasi & Generate Resi').first().json.result.merchant_name} dan dijemput kurir ${$('Validasi & Generate Resi').first().json.result.courier_name}.`,\n  occurred_at: $now.toISO()\n}) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "50000005-0005-4000-8000-000000000006",
+      "name": "Kirim Status PICKUP",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1140,
+        320
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GANTI-ID-WEBHOOK-SECRET",
+          "name": "Shared Webhook Secret (X-Webhook-Secret)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": "={{ $('Validasi & Generate Resi').first().json.result.wait_seconds }}",
+        "unit": "seconds"
+      },
+      "id": "50000005-0005-4000-8000-000000000007",
+      "name": "Tunggu Transit",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.2,
+      "position": [
+        1400,
+        320
+      ],
+      "webhookId": "50000005-0005-4000-8000-000000000507"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Validasi & Generate Resi').first().json.result.callback_url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  order_id: $('Validasi & Generate Resi').first().json.result.order_id,\n  tracking_number: $('Validasi & Generate Resi').first().json.result.tracking_number,\n  courier_code: $('Validasi & Generate Resi').first().json.result.courier_code,\n  courier_name: $('Validasi & Generate Resi').first().json.result.courier_name,\n  status: 'IN_TRANSIT',\n  location: `Hub Sortir ${$('Validasi & Generate Resi').first().json.result.courier_name} (${$('Validasi & Generate Resi').first().json.result.origin_city} -> ${$('Validasi & Generate Resi').first().json.result.destination_city})`,\n  note: `Paket sedang dalam perjalanan bersama ${$('Validasi & Generate Resi').first().json.result.courier_name} menuju ${$('Validasi & Generate Resi').first().json.result.destination_city}.`,\n  occurred_at: $now.toISO()\n}) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "50000005-0005-4000-8000-000000000008",
+      "name": "Kirim Status IN_TRANSIT",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1660,
+        320
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GANTI-ID-WEBHOOK-SECRET",
+          "name": "Shared Webhook Secret (X-Webhook-Secret)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": "={{ $('Validasi & Generate Resi').first().json.result.wait_seconds }}",
+        "unit": "seconds"
+      },
+      "id": "50000005-0005-4000-8000-000000000009",
+      "name": "Tunggu Diterima",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.2,
+      "position": [
+        1920,
+        320
+      ],
+      "webhookId": "50000005-0005-4000-8000-000000000509"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Validasi & Generate Resi').first().json.result.callback_url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  order_id: $('Validasi & Generate Resi').first().json.result.order_id,\n  tracking_number: $('Validasi & Generate Resi').first().json.result.tracking_number,\n  courier_code: $('Validasi & Generate Resi').first().json.result.courier_code,\n  courier_name: $('Validasi & Generate Resi').first().json.result.courier_name,\n  status: 'DELIVERED',\n  location: $('Validasi & Generate Resi').first().json.result.destination_city,\n  note: `Paket telah diterima oleh ${$('Validasi & Generate Resi').first().json.result.recipient_name} di ${$('Validasi & Generate Resi').first().json.result.destination_city} melalui ${$('Validasi & Generate Resi').first().json.result.courier_name}.`,\n  occurred_at: $now.toISO()\n}) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "50000005-0005-4000-8000-000000000010",
+      "name": "Kirim Status DELIVERED",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        2180,
+        320
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GANTI-ID-WEBHOOK-SECRET",
+          "name": "Shared Webhook Secret (X-Webhook-Secret)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "err-status",
+              "name": "status",
+              "value": "callback_failed",
+              "type": "string"
+            },
+            {
+              "id": "err-order-id",
+              "name": "order_id",
+              "value": "={{ $('Validasi & Generate Resi').first().json.result.order_id }}",
+              "type": "string"
+            },
+            {
+              "id": "err-resi",
+              "name": "tracking_number",
+              "value": "={{ $('Validasi & Generate Resi').first().json.result.tracking_number }}",
+              "type": "string"
+            },
+            {
+              "id": "err-courier",
+              "name": "courier_code",
+              "value": "={{ $('Validasi & Generate Resi').first().json.result.courier_code }}",
+              "type": "string"
+            },
+            {
+              "id": "err-failed-at",
+              "name": "failed_at",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            },
+            {
+              "id": "err-msg",
+              "name": "error_message",
+              "value": "={{ String(($json.error && $json.error.message) || $json.message || 'Callback HTTP ke FastAPI gagal') }}",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "id": "50000005-0005-4000-8000-000000000011",
+      "name": "Catat Error Callback",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        1660,
+        560
+      ]
+    }
+  ],
+  "connections": {
+    "Terima Permintaan Kirim": {
+      "main": [
+        [
+          {
+            "node": "Validasi & Generate Resi",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validasi & Generate Resi": {
+      "main": [
+        [
+          {
+            "node": "Input Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input Valid?": {
+      "main": [
+        [
+          {
+            "node": "Balas 202 Diterima",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Balas 400 Validasi",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Balas 202 Diterima": {
+      "main": [
+        [
+          {
+            "node": "Kirim Status PICKUP",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Kirim Status PICKUP": {
+      "main": [
+        [
+          {
+            "node": "Tunggu Transit",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Catat Error Callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tunggu Transit": {
+      "main": [
+        [
+          {
+            "node": "Kirim Status IN_TRANSIT",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Kirim Status IN_TRANSIT": {
+      "main": [
+        [
+          {
+            "node": "Tunggu Diterima",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Catat Error Callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tunggu Diterima": {
+      "main": [
+        [
+          {
+            "node": "Kirim Status DELIVERED",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Kirim Status DELIVERED": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Catat Error Callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Jakarta",
+    "errorWorkflow": "GANTI-ID-WF-ERROR-HANDLER"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "kopibara"
+    },
+    {
+      "name": "logistics"
+    },
+    {
+      "name": "mock-3pl"
+    }
+  ]
+}
